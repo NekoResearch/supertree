@@ -1,0 +1,14 @@
+[package]
+name = "supertree"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+warnings = "deny"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

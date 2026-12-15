@@ -1,0 +1,305 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::util::{Res, fail, write_atomic};
+
+pub fn run(dir: &Path, args: &[&str]) -> Res<String> {
+    assert!(dir.is_absolute());
+    assert!(!args.is_empty());
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("run git {}: {e}", args.join(" ")))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if stderr.is_empty() {
+        format!("exit {}", output.status.code().unwrap_or(-1))
+    } else {
+        stderr
+    };
+    fail(format!("git {}: {detail}", args.join(" ")))
+}
+
+pub fn validate_commit(commit: &str) -> Res<()> {
+    if commit.len() != 40 && commit.len() != 64 {
+        return fail(format!("unexpected commit id: {commit}"));
+    }
+    if !commit.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return fail(format!("unexpected commit id: {commit}"));
+    }
+    Ok(())
+}
+
+pub fn verify_commit(main_root: &Path, rev: &str) -> Res<String> {
+    assert!(main_root.is_absolute());
+    if rev.is_empty() || rev.starts_with('-') {
+        return fail(format!("invalid base `{rev}`"));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(main_root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])
+        .output()
+        .map_err(|e| format!("run git rev-parse: {e}"))?;
+    if !output.status.success() {
+        return fail(format!("base `{rev}` is not a commit"));
+    }
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    validate_commit(&commit)?;
+    Ok(commit)
+}
+
+pub fn default_base(main_root: &Path) -> Res<String> {
+    assert!(main_root.is_absolute());
+    if ref_exists(main_root, "refs/remotes/origin/HEAD") {
+        let short = run(main_root, &["rev-parse", "--abbrev-ref", "origin/HEAD"])?;
+        let name = short.trim().to_string();
+        if !name.is_empty() && name != "origin/HEAD" {
+            return Ok(name);
+        }
+    }
+    for branch in ["main", "master"] {
+        if ref_exists(main_root, &format!("refs/heads/{branch}")) {
+            return Ok(branch.to_string());
+        }
+    }
+    let branch = run(main_root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| "cannot determine base branch; pass --base".to_string())?;
+    let name = branch.trim().to_string();
+    if name.is_empty() {
+        return fail("cannot determine base branch; pass --base");
+    }
+    Ok(name)
+}
+
+pub fn ref_exists(repo: &Path, full_ref: &str) -> bool {
+    assert!(repo.is_absolute());
+    assert!(full_ref.starts_with("refs/"));
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show-ref", "--verify", "--quiet", full_ref])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
+    assert!(main_root.is_absolute());
+    assert!(!branch.is_empty());
+    validate_commit(commit)?;
+    if branch.starts_with('-') {
+        return fail(format!("invalid branch name `{branch}`"));
+    }
+    let refname = format!("refs/heads/{branch}");
+    let zero = "0".repeat(commit.len());
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(main_root)
+        .args(["update-ref", &refname, commit, &zero])
+        .output()
+        .map_err(|e| format!("run git update-ref: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.contains("already exists") {
+        return fail(format!("branch `{branch}` already exists"));
+    }
+    if stderr.contains("refusing to update") || stderr.contains("bad name") {
+        return fail(format!("invalid branch name `{branch}`"));
+    }
+    fail(format!("create branch `{branch}`: {stderr}"))
+}
+
+pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) {
+    let refname = format!("refs/heads/{branch}");
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(main_root)
+        .args(["update-ref", "-d", &refname, commit])
+        .output();
+}
+
+pub fn delete_branch(main_root: &Path, branch: &str) -> Res<()> {
+    assert!(main_root.is_absolute());
+    assert!(!branch.is_empty());
+    run(main_root, &["branch", "-d", branch]).map(|_| ())
+}
+
+pub fn worktree_add_detached(main_root: &Path, wt: &Path, rev: &str) -> Res<()> {
+    assert!(main_root.is_absolute());
+    assert!(wt.is_absolute());
+    if rev.is_empty() || rev.starts_with('-') {
+        return fail(format!("invalid base `{rev}`"));
+    }
+    let path = wt.to_string_lossy().into_owned();
+    run(
+        main_root,
+        &["worktree", "add", "--quiet", "--detach", &path, rev],
+    )
+    .map(|_| ())
+}
+
+pub fn refresh_index(wt: &Path) -> Res<()> {
+    assert!(wt.is_absolute());
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(wt)
+        .args(["update-index", "-q", "--refresh"])
+        .output()
+        .map_err(|e| format!("run git update-index: {e}"))?;
+    Ok(())
+}
+
+pub fn head_commit(dir: &Path) -> Res<String> {
+    assert!(dir.is_absolute());
+    let out = run(dir, &["rev-parse", "HEAD"])?;
+    let commit = out.trim().to_string();
+    validate_commit(&commit)?;
+    Ok(commit)
+}
+
+pub fn status_porcelain(wt: &Path) -> Res<String> {
+    assert!(wt.is_absolute());
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(wt)
+        .args(["status", "--porcelain"])
+        .output()
+        .map_err(|e| format!("run git status: {e}"))?;
+    if !output.status.success() {
+        return fail(format!(
+            "git status in {}: {}",
+            wt.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+pub fn admin_gitdir(admin_dir: &Path) -> Option<PathBuf> {
+    assert!(admin_dir.is_absolute());
+    let text = fs::read_to_string(admin_dir.join("gitdir")).ok()?;
+    let path = PathBuf::from(text.trim());
+    if path.is_absolute() { Some(path) } else { None }
+}
+
+pub fn admin_matches(admin_dir: &Path, wt: &Path) -> bool {
+    assert!(admin_dir.is_absolute());
+    assert!(wt.is_absolute());
+    admin_gitdir(admin_dir).is_some_and(|gitdir| gitdir == wt.join(".git"))
+}
+
+pub fn drop_admin(common_dir: &Path, admin_name: &str, wt: &Path) -> Res<bool> {
+    assert!(common_dir.is_absolute());
+    let admin_dir = common_dir.join("worktrees").join(admin_name);
+    if !admin_dir.exists() {
+        return Ok(false);
+    }
+    if !admin_matches(&admin_dir, wt) {
+        return fail(format!(
+            "worktree registration {} does not match {}",
+            admin_dir.display(),
+            wt.display()
+        ));
+    }
+    fs::remove_dir_all(&admin_dir).map_err(|e| format!("remove {}: {e}", admin_dir.display()))?;
+    Ok(true)
+}
+
+pub fn drop_registration_for(common_dir: &Path, wt: &Path) -> Res<()> {
+    assert!(common_dir.is_absolute());
+    assert!(wt.is_absolute());
+    let dir = common_dir.join("worktrees");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return fail(format!("read {}: {e}", dir.display())),
+    };
+    for entry in entries.flatten() {
+        let admin = entry.path();
+        if admin.is_dir() && admin_matches(&admin, wt) {
+            fs::remove_dir_all(&admin).map_err(|e| format!("remove {}: {e}", admin.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn golden_admin_from_gitfile(wt: &Path) -> Res<PathBuf> {
+    assert!(wt.is_absolute());
+    let path = wt.join(".git");
+    let text = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let pointer = text
+        .trim()
+        .strip_prefix("gitdir: ")
+        .ok_or_else(|| format!("bad .git file in {}", wt.display()))?;
+    let admin = PathBuf::from(pointer);
+    if !admin.is_absolute() {
+        return fail(format!("relative gitdir in {}", path.display()));
+    }
+    Ok(admin)
+}
+
+pub fn register_worktree(
+    common_dir: &Path,
+    admin_name: &str,
+    wt: &Path,
+    head: &str,
+    index_source: &Path,
+    lock_reason: &str,
+) -> Res<()> {
+    assert!(common_dir.is_absolute());
+    assert!(wt.is_absolute());
+    assert!(index_source.is_absolute());
+    assert!(head.ends_with('\n'));
+    let worktrees = common_dir.join("worktrees");
+    fs::create_dir_all(&worktrees).map_err(|e| format!("create {}: {e}", worktrees.display()))?;
+    let admin_dir = worktrees.join(admin_name);
+    fs::create_dir(&admin_dir)
+        .map_err(|e| format!("create worktree registration {}: {e}", admin_dir.display()))?;
+    let result = write_registration_files(&admin_dir, wt, head, index_source, lock_reason);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&admin_dir);
+    }
+    result
+}
+
+fn write_registration_files(
+    admin_dir: &Path,
+    wt: &Path,
+    head: &str,
+    index_source: &Path,
+    lock_reason: &str,
+) -> Res<()> {
+    assert!(admin_dir.is_absolute());
+    assert!(wt.is_absolute());
+    assert!(!lock_reason.is_empty());
+    write_atomic(
+        &admin_dir.join("gitdir"),
+        format!("{}\n", wt.join(".git").display()).as_bytes(),
+    )?;
+    write_atomic(&admin_dir.join("commondir"), b"../..\n")?;
+    write_atomic(&admin_dir.join("HEAD"), head.as_bytes())?;
+    fs::copy(index_source, admin_dir.join("index"))
+        .map_err(|e| format!("copy index {}: {e}", index_source.display()))?;
+    write_atomic(
+        &admin_dir.join("locked"),
+        format!("{lock_reason}\n").as_bytes(),
+    )?;
+    write_atomic(
+        &wt.join(".git"),
+        format!("gitdir: {}\n", admin_dir.display()).as_bytes(),
+    )?;
+    Ok(())
+}

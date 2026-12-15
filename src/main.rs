@@ -1,0 +1,223 @@
+#[cfg(not(target_os = "macos"))]
+compile_error!("supertree 0.1 supports macOS only");
+
+mod clone;
+mod git;
+mod golden;
+mod image;
+mod lock;
+mod model;
+mod pool;
+mod repo;
+mod trash;
+mod util;
+
+use std::path::Path;
+
+use crate::golden::BuildOptions;
+use crate::repo::Repo;
+use crate::util::{Res, fail};
+
+fn usage() -> String {
+    let mut out = String::new();
+    out.push_str("supertree 0.1.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("USAGE\n");
+    out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
+    out.push_str("                 [--warm <cmd>]...\n");
+    out.push_str("  supertree new <branch> [--name <name>]\n");
+    out.push_str("  supertree ls\n");
+    out.push_str("  supertree rm <name> [--force] [--delete-branch]\n");
+    out.push_str("  supertree mount [name]\n");
+    out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
+    out.push_str("                    [--warm <cmd>]...\n");
+    out.push_str("  supertree gc\n");
+    out.push_str("  supertree deinit\n");
+    out.push_str("  supertree help | version\n");
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = dispatch(&args);
+    if let Err(error) = result {
+        eprintln!("supertree: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn dispatch(args: &[String]) -> Res<()> {
+    let Some(command) = args.first().map(String::as_str) else {
+        print!("{}", usage());
+        return Ok(());
+    };
+    let rest = &args[1..];
+    match command {
+        "help" | "--help" | "-h" => {
+            reject_extra(rest)?;
+            print!("{}", usage());
+            Ok(())
+        }
+        "version" | "--version" => {
+            reject_extra(rest)?;
+            println!("supertree {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "init" => cmd_init(rest),
+        "refresh" => cmd_refresh(rest),
+        "new" => cmd_new(rest),
+        "ls" | "list" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let infos = clone::list(&repo)?;
+            clone::print_list(&infos);
+            Ok(())
+        }
+        "rm" | "remove" => cmd_rm(rest),
+        "mount" => cmd_mount(rest),
+        "gc" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let count = trash::gc(&repo)?;
+            println!("supertree: reaped {count} trash entries");
+            Ok(())
+        }
+        "deinit" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            golden::deinit(&repo)
+        }
+        "__refill" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            pool::refill_try(&repo)
+        }
+        "__reap" => {
+            if rest.len() != 1 {
+                return fail("usage: supertree __reap <trash-entry>");
+            }
+            trash::reap_entry(Path::new(&rest[0]))
+        }
+        other => fail(format!("unknown command `{other}`; run `supertree help`")),
+    }
+}
+
+fn cmd_init(args: &[String]) -> Res<()> {
+    let opts = parse_build_options(args)?;
+    let repo = Repo::discover()?;
+    golden::init(&repo, opts).map(|_| ())
+}
+
+fn cmd_refresh(args: &[String]) -> Res<()> {
+    let opts = parse_build_options(args)?;
+    let repo = Repo::discover()?;
+    golden::refresh(&repo, opts).map(|_| ())
+}
+
+fn cmd_new(args: &[String]) -> Res<()> {
+    let mut branch: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let flag = arg.split('=').next().unwrap_or(arg);
+        match flag {
+            "--name" => name = Some(take_value(args, &mut index, flag)?.to_string()),
+            _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
+            _ if branch.is_none() => branch = Some(arg.clone()),
+            _ => return fail(format!("unexpected argument `{arg}`")),
+        }
+        index += 1;
+    }
+    let Some(branch) = branch else {
+        return fail("usage: supertree new <branch> [--name <name>]");
+    };
+    let repo = Repo::discover()?;
+    let wt = clone::new_clone(&repo, &branch, name.as_deref())?;
+    println!("{}", wt.display());
+    Ok(())
+}
+
+fn cmd_rm(args: &[String]) -> Res<()> {
+    let mut name: Option<String> = None;
+    let mut force = false;
+    let mut delete_branch = false;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            "--delete-branch" => delete_branch = true,
+            _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
+            _ if name.is_none() => name = Some(arg.clone()),
+            _ => return fail(format!("unexpected argument `{arg}`")),
+        }
+    }
+    let Some(name) = name else {
+        return fail("usage: supertree rm <name> [--force] [--delete-branch]");
+    };
+    let repo = Repo::discover()?;
+    trash::remove(&repo, &name, force, delete_branch)
+}
+
+fn cmd_mount(args: &[String]) -> Res<()> {
+    let mut name: Option<String> = None;
+    for arg in args {
+        if arg.starts_with('-') {
+            return fail(format!("unknown option `{arg}`"));
+        }
+        if name.is_some() {
+            return fail(format!("unexpected argument `{arg}`"));
+        }
+        name = Some(arg.clone());
+    }
+    let repo = Repo::discover()?;
+    clone::mount(&repo, name.as_deref())
+}
+
+fn parse_build_options(args: &[String]) -> Res<BuildOptions> {
+    let mut opts = BuildOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let flag = arg.split('=').next().unwrap_or(arg);
+        match flag {
+            "--base" => opts.base = Some(take_value(args, &mut index, flag)?.to_string()),
+            "--size" => opts.image_size = Some(take_value(args, &mut index, flag)?.to_string()),
+            "--pool" => {
+                let raw = take_value(args, &mut index, flag)?;
+                let depth: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("--pool must be a number: {raw}"))?;
+                opts.pool_depth = Some(depth);
+            }
+            "--warm" => {
+                let value = take_value(args, &mut index, flag)?.to_string();
+                opts.warm_steps.get_or_insert_with(Vec::new).push(value);
+            }
+            _ => return fail(format!("unknown option `{arg}`")),
+        }
+        index += 1;
+    }
+    Ok(opts)
+}
+
+fn take_value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Res<&'a str> {
+    assert!(!flag.is_empty());
+    let arg = &args[*index];
+    if let Some((_, value)) = arg.split_once('=') {
+        if value.is_empty() {
+            return fail(format!("{flag} needs a value"));
+        }
+        return Ok(value);
+    }
+    *index += 1;
+    let Some(value) = args.get(*index) else {
+        return fail(format!("{flag} needs a value"));
+    };
+    Ok(value.as_str())
+}
+
+fn reject_extra(args: &[String]) -> Res<()> {
+    if let Some(extra) = args.first() {
+        return fail(format!("unexpected argument `{extra}`"));
+    }
+    Ok(())
+}
