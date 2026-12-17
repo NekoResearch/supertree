@@ -30,7 +30,24 @@ pub trait Backend {
     fn clone_attached(&self, repo: &Repo, name: &str, target_mount: &Path) -> bool;
     fn clone_abort(&self, repo: &Repo, name: &str, target_mount: &Path, force: bool) -> Res<()>;
     fn clone_relocate(&self, repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()>;
+    fn trash_settle(&self, repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
+    fn trash_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        mount: &Path,
+        hidden_mount: &Path,
+        force: bool,
+    ) -> Res<()>;
     fn trash_delete(&self, repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
+    fn clone_fork(
+        &self,
+        repo: &Repo,
+        source_name: &str,
+        source_mount: &Path,
+        target_name: &str,
+        target_mount: &Path,
+    ) -> Res<()>;
 
     fn pool_create(
         &self,

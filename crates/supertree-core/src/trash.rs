@@ -5,9 +5,15 @@ use crate::backend::Backend;
 use crate::git;
 use crate::lock::FileLock;
 use crate::model::{CloneMeta, TrashEntry};
-use crate::repo::Repo;
+use crate::repo::{Repo, validate_name};
 use crate::task::Tasks;
-use crate::util::{Res, fail, now_id};
+use crate::util::{Res, fail, now_id, now_unix};
+
+#[derive(Clone)]
+pub struct TrashItem {
+    pub id: String,
+    pub entry: TrashEntry,
+}
 
 pub fn remove(
     repo: &Repo,
@@ -32,13 +38,34 @@ pub fn remove(
             admin_dir.display()
         ));
     }
-    let trash_entry =
-        move_out_of_the_way(repo, backend, name, force, &state_clone, &mount, &admin_dir)?;
+    let head = removal_head(repo, &wt, &meta);
+    let trash_entry = move_out_of_the_way(
+        repo,
+        backend,
+        name,
+        force,
+        head,
+        &meta,
+        &state_clone,
+        &mount,
+        &admin_dir,
+    )?;
     tasks.reap(repo, &trash_entry);
     if delete_branch && let Err(error) = git::delete_branch(&repo.main_root, &meta.branch) {
         eprintln!("supertree: kept branch `{}`: {error}", meta.branch);
     }
     Ok(())
+}
+
+fn removal_head(repo: &Repo, wt: &Path, meta: &CloneMeta) -> String {
+    if let Ok(head) = git::head_commit(wt) {
+        return head;
+    }
+    if let Some(head) = git::branch_head(&repo.main_root, &meta.branch) {
+        return head;
+    }
+    assert!(!meta.commit.is_empty());
+    meta.commit.clone()
 }
 
 fn check_removable(
@@ -66,11 +93,14 @@ fn check_removable(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn move_out_of_the_way(
     repo: &Repo,
     backend: &dyn Backend,
     name: &str,
     force: bool,
+    head: String,
+    meta: &CloneMeta,
     state_clone: &Path,
     mount: &Path,
     admin_dir: &Path,
@@ -83,11 +113,21 @@ fn move_out_of_the_way(
     backend.ensure_volume(repo)?;
     fs::create_dir_all(&trash_root).map_err(|e| format!("create {}: {e}", trash_root.display()))?;
     fs::create_dir(&trash_entry).map_err(|e| format!("create {}: {e}", trash_entry.display()))?;
+    let data = TrashEntry {
+        mount: mount.to_string_lossy().into_owned(),
+        hidden: hidden_mount.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        branch: meta.branch.clone(),
+        head,
+        admin: repo.admin_name(name),
+        force,
+        created_at: now_unix(),
+    };
     let moved = move_entries(
         repo,
         backend,
         name,
-        force,
+        &data,
         state_clone,
         mount,
         admin_dir,
@@ -105,8 +145,8 @@ fn move_out_of_the_way(
 fn move_entries(
     repo: &Repo,
     backend: &dyn Backend,
-    name: &str,
-    force: bool,
+    _name: &str,
+    data: &TrashEntry,
     state_clone: &Path,
     mount: &Path,
     admin_dir: &Path,
@@ -126,27 +166,58 @@ fn move_entries(
         }
         return fail(format!("move clone state to trash: {e}"));
     }
-    let entry = TrashEntry {
-        mount: hidden_mount.to_string_lossy().into_owned(),
-        name: name.to_string(),
-        force,
+    let admin_target = trash_entry.join("admin");
+    let moved_admin = if admin_dir.exists() {
+        if let Err(e) = fs::rename(admin_dir, &admin_target) {
+            let _ = fs::rename(&clone_target, state_clone);
+            if moved_mount {
+                let _ = backend.clone_relocate(repo, hidden_mount, mount);
+            }
+            return fail(format!("move registration to trash: {e}"));
+        }
+        true
+    } else {
+        false
     };
-    if let Err(e) = entry.save(&trash_entry.join("entry")) {
+    if let Err(e) = data.save(&trash_entry.join("entry")) {
+        if moved_admin {
+            let _ = fs::rename(&admin_target, admin_dir);
+        }
         let _ = fs::rename(&clone_target, state_clone);
         if moved_mount {
             let _ = backend.clone_relocate(repo, hidden_mount, mount);
         }
         return Err(e);
     }
-    if admin_dir.exists()
-        && let Err(e) = fs::remove_dir_all(admin_dir)
-    {
-        eprintln!(
-            "supertree: warning: could not remove registration {}: {e}",
-            admin_dir.display()
-        );
-    }
     Ok(())
+}
+
+pub fn list(repo: &Repo) -> Res<Vec<TrashItem>> {
+    let root = repo.trash_dir();
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return fail(format!("read {}: {e}", root.display())),
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("entry").is_file() {
+            continue;
+        }
+        let data = TrashEntry::load(&path.join("entry"))?;
+        items.push(TrashItem {
+            id: entry.file_name().to_string_lossy().into_owned(),
+            entry: data,
+        });
+    }
+    items.sort_by(|a, b| {
+        b.entry
+            .created_at
+            .cmp(&a.entry.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(items)
 }
 
 pub fn reap_background(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
@@ -157,10 +228,10 @@ pub fn reap_background(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<
     let Some(_guard) = FileLock::try_acquire_existing_wait(&refresh_lock, 1000)? else {
         return Ok(());
     };
-    reap_entry(repo, backend, entry)
+    settle_entry(repo, backend, entry)
 }
 
-pub fn reap_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
+pub fn settle_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
     assert!(entry.is_absolute());
     if !entry.is_dir() {
         return Ok(());
@@ -169,29 +240,168 @@ pub fn reap_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
         return Ok(());
     };
     let data = TrashEntry::load(&entry.join("entry"))?;
-    let hidden = PathBuf::from(&data.mount);
-    backend.trash_delete(repo, &hidden, data.force)?;
-    fs::remove_dir_all(entry).map_err(|e| format!("remove trash {}: {e}", entry.display()))
+    backend.trash_settle(repo, Path::new(&data.hidden), data.force)
 }
 
 pub fn gc(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
     repo.ensure_state()?;
     let root = repo.trash_dir();
-    let mut cleaned = 0;
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return fail(format!("read {}: {e}", root.display())),
     };
+    let mut checked = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
-        match reap_entry(repo, backend, &path) {
-            Ok(()) => cleaned += 1,
-            Err(error) => eprintln!("supertree: cannot reap {}: {error}", path.display()),
+        checked += 1;
+        if let Err(error) = settle_entry(repo, backend, &path) {
+            eprintln!("supertree: cannot settle {}: {error}", path.display());
         }
     }
-    Ok(cleaned)
+    Ok(checked)
+}
+
+fn purge_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
+    assert!(entry.is_absolute());
+    if !entry.is_dir() {
+        return Ok(());
+    }
+    let _lock = FileLock::acquire(&entry.join("reap.lock"))?;
+    let data = TrashEntry::load(&entry.join("entry"))?;
+    backend.trash_delete(repo, Path::new(&data.hidden), true)?;
+    fs::remove_dir_all(entry).map_err(|e| format!("remove trash {}: {e}", entry.display()))
+}
+
+pub fn empty(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
+    repo.ensure_state()?;
+    backend.ensure_volume(repo)?;
+    let _repo_lock = repo.lock()?;
+    let items = list(repo)?;
+    let mut purged = 0;
+    let mut errors = Vec::new();
+    for item in items {
+        let path = repo.trash_dir().join(&item.id);
+        match purge_entry(repo, backend, &path) {
+            Ok(()) => purged += 1,
+            Err(error) => errors.push(format!("{}: {error}", item.entry.name)),
+        }
+    }
+    if !errors.is_empty() {
+        return fail(format!(
+            "could not empty all trash entries: {}",
+            errors.join("; ")
+        ));
+    }
+    Ok(purged)
+}
+
+pub fn restore(repo: &Repo, backend: &dyn Backend, target: &str) -> Res<PathBuf> {
+    repo.ensure_state()?;
+    if target.is_empty() {
+        return fail("restore needs a clone name or trash id");
+    }
+    let all = list(repo)?;
+    let by_id: Vec<TrashItem> = all
+        .iter()
+        .filter(|item| item.id == target)
+        .cloned()
+        .collect();
+    let selected = if by_id.len() == 1 {
+        by_id[0].clone()
+    } else {
+        let by_name: Vec<TrashItem> = all
+            .iter()
+            .filter(|item| item.entry.name == target)
+            .cloned()
+            .collect();
+        match by_name.len() {
+            0 => return fail(format!("no trashed clone named `{target}`")),
+            1 => by_name[0].clone(),
+            _ => {
+                return fail(format!(
+                    "multiple trashed clones named `{target}`; pass an id from `supertree trash`"
+                ));
+            }
+        }
+    };
+    let entry_dir = repo.trash_dir().join(&selected.id);
+    let _repo_lock = repo.lock()?;
+    let _settle_lock = FileLock::acquire(&entry_dir.join("reap.lock"))?;
+    if !entry_dir.is_dir() {
+        return fail(format!("trash entry `{}` disappeared", selected.id));
+    }
+    let data = TrashEntry::load(&entry_dir.join("entry"))?;
+    let name = data.name.clone();
+    validate_name(&name)?;
+    let mount = repo.clone_mount(&name);
+    let hidden = PathBuf::from(&data.hidden);
+    let state_clone = repo.clone_dir(&name);
+    let wt = repo.clone_worktree(&name);
+    let admin_dir = repo.admin_dir(&data.admin);
+    backend.ensure_volume(repo)?;
+    if state_clone.exists() {
+        return fail(format!("clone `{name}` already exists"));
+    }
+    if mount.exists() {
+        return fail(format!("{} already exists", mount.display()));
+    }
+    if admin_dir.exists() {
+        return fail(format!(
+            "worktree registration {} already exists",
+            admin_dir.display()
+        ));
+    }
+    let admin_source = entry_dir.join("admin");
+    let clone_source = entry_dir.join("clone");
+    if !admin_source.is_dir() || !clone_source.is_dir() {
+        return fail(format!("trash entry `{}` is incomplete", selected.id));
+    }
+    let mut created_branch = false;
+    match git::branch_head(&repo.main_root, &data.branch) {
+        Some(existing) => {
+            if !data.head.is_empty() && existing != data.head {
+                return fail(format!(
+                    "branch `{}` moved since removal; cannot restore",
+                    data.branch
+                ));
+            }
+        }
+        None => {
+            if data.head.is_empty() {
+                return fail(format!(
+                    "branch `{}` is gone and its head is unknown; cannot restore",
+                    data.branch
+                ));
+            }
+            git::create_branch(&repo.main_root, &data.branch, &data.head)?;
+            created_branch = true;
+        }
+    }
+    if let Err(e) = fs::rename(&admin_source, &admin_dir) {
+        if created_branch {
+            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+        }
+        return fail(format!("restore registration: {e}"));
+    }
+    if let Err(e) = fs::rename(&clone_source, &state_clone) {
+        let _ = fs::rename(&admin_dir, &admin_source);
+        if created_branch {
+            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+        }
+        return fail(format!("restore clone state: {e}"));
+    }
+    if let Err(error) = backend.trash_restore(repo, &name, &mount, &hidden, data.force) {
+        let _ = fs::rename(&state_clone, &clone_source);
+        let _ = fs::rename(&admin_dir, &admin_source);
+        if created_branch {
+            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+        }
+        return Err(error);
+    }
+    let _ = fs::remove_dir_all(&entry_dir);
+    Ok(wt)
 }

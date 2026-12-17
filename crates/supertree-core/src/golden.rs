@@ -5,7 +5,10 @@ use std::process::{Command, Stdio};
 
 use crate::backend::Backend;
 use crate::git;
-use crate::model::{Config, GoldenMeta, validate_pool_depth, validate_warm_steps};
+use crate::local;
+use crate::model::{
+    Config, GoldenMeta, validate_copy_paths, validate_pool_depth, validate_warm_steps,
+};
 use crate::pool;
 use crate::repo::Repo;
 use crate::util::{Res, fail, now_unix, short, validate_line};
@@ -16,6 +19,7 @@ pub struct BuildOptions {
     pub image_size: Option<String>,
     pub pool_depth: Option<u32>,
     pub warm_steps: Option<Vec<String>>,
+    pub copy_paths: Option<Vec<String>>,
 }
 
 pub fn init(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
@@ -66,11 +70,14 @@ fn init_config(repo: &Repo, opts: BuildOptions) -> Res<Config> {
     validate_pool_depth(pool_depth)?;
     let warm_steps = opts.warm_steps.unwrap_or_default();
     validate_warm_steps(&warm_steps)?;
+    let copy_paths = opts.copy_paths.unwrap_or_default();
+    validate_copy_paths(&copy_paths)?;
     Ok(Config {
         base,
         image_size,
         pool_depth,
         warm_steps,
+        copy_paths,
     })
 }
 
@@ -118,6 +125,10 @@ fn apply_overrides(repo: &Repo, config: &mut Config, opts: BuildOptions) -> Res<
         validate_warm_steps(&warm_steps)?;
         config.warm_steps = warm_steps;
     }
+    if let Some(copy_paths) = opts.copy_paths {
+        validate_copy_paths(&copy_paths)?;
+        config.copy_paths = copy_paths;
+    }
     Ok(())
 }
 
@@ -131,6 +142,11 @@ pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
     repo.ensure_state()?;
     let _refresh_lock = repo.refresh_lock()?;
     let _lock = repo.lock()?;
+    if let Ok(mut entries) = fs::read_dir(repo.trash_dir())
+        && entries.next().is_some()
+    {
+        return fail("trash holds removed clones; run `supertree trash empty` first");
+    }
     let clones = crate::clone::list(repo, backend)?;
     if !clones.is_empty() {
         return fail(format!(
@@ -143,16 +159,6 @@ pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
         backend.ensure_volume(repo)?;
     }
     pool::remove_all(repo, backend)?;
-    if available {
-        let _ = crate::trash::gc(repo, backend)?;
-        if let Ok(mut entries) = fs::read_dir(repo.trash_dir())
-            && entries.next().is_some()
-        {
-            return fail("trash entries are still detaching; run `supertree gc` and retry");
-        }
-    } else {
-        let _ = fs::remove_dir_all(repo.trash_dir());
-    }
     backend.golden_cleanup_all(repo)?;
     let roots = [repo.state_dir.as_path(), repo.clone_root.as_path()];
     git::drop_registrations_under(&repo.common_dir, &roots)?;
@@ -197,6 +203,7 @@ pub fn build_golden(
     let wt = golden_root.join(&repo.repo_name);
     let outcome = (|| -> Res<GoldenMeta> {
         git::worktree_add_detached(&repo.main_root, &wt, &config.base)?;
+        local::copy_local_files(repo, &config.copy_paths, &wt)?;
         run_warm_steps(&config.warm_steps, &wt)?;
         snapshot_golden(&wt, generation, &gen_dir, config)
     })();

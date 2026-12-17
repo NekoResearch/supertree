@@ -11,7 +11,8 @@ use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::lock::FileLock;
 use supertree_core::model::{
-    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, validate_pool_depth, validate_warm_steps,
+    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, validate_copy_paths, validate_pool_depth,
+    validate_warm_steps,
 };
 use supertree_core::pool;
 use supertree_core::repo::{Repo, sanitize_name, validate_name};
@@ -94,7 +95,11 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 
 fn make_repo(path: &Path) {
     fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(path.join(".gitignore"), "node_modules/\n").unwrap();
+    fs::write(
+        path.join(".gitignore"),
+        "node_modules/\n.env.local\nsecrets/\n",
+    )
+    .unwrap();
     fs::write(path.join("src/a.txt"), "v1\n").unwrap();
     let init = Command::new("git")
         .args(["init", "-q", "-b", "main"])
@@ -159,6 +164,7 @@ struct SimBackend {
     fail_activate: Cell<bool>,
     fail_golden_begin: Cell<bool>,
     volume_mounted: Cell<bool>,
+    settle_calls: Cell<u32>,
 }
 
 impl SimBackend {
@@ -169,6 +175,7 @@ impl SimBackend {
             fail_activate: Cell::new(false),
             fail_golden_begin: Cell::new(false),
             volume_mounted: Cell::new(true),
+            settle_calls: Cell::new(0),
         }
     }
 }
@@ -302,8 +309,44 @@ impl Backend for SimBackend {
         })
     }
 
+    fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
+        self.settle_calls.set(self.settle_calls.get() + 1);
+        Ok(())
+    }
+
+    fn trash_restore(
+        &self,
+        _repo: &Repo,
+        _name: &str,
+        mount: &Path,
+        hidden_mount: &Path,
+        _force: bool,
+    ) -> Res<()> {
+        if !hidden_mount.exists() {
+            return fail(format!(
+                "sim trash storage missing: {}",
+                hidden_mount.display()
+            ));
+        }
+        if mount.exists() {
+            return fail(format!("sim restore target exists: {}", mount.display()));
+        }
+        fs::rename(hidden_mount, mount).map_err(|e| format!("restore sim storage: {e}"))
+    }
+
     fn trash_delete(&self, _repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
         remove_dir_if_exists(hidden_mount)
+    }
+
+    fn clone_fork(
+        &self,
+        _repo: &Repo,
+        _source_name: &str,
+        source_mount: &Path,
+        _target_name: &str,
+        target_mount: &Path,
+    ) -> Res<()> {
+        copy_tree(source_mount, target_mount)
     }
 
     fn pool_create(
@@ -360,7 +403,7 @@ impl Tasks for SimTasks {
     }
 
     fn reap(&self, repo: &Repo, trash_entry: &Path) {
-        trash::reap_entry(repo, &SimBackend::new(), trash_entry).unwrap();
+        trash::settle_entry(repo, &SimBackend::new(), trash_entry).unwrap();
     }
 }
 
@@ -379,6 +422,7 @@ fn init_sim(repo: &Repo, pool_depth: u32) {
             image_size: None,
             pool_depth: Some(pool_depth),
             warm_steps: Some(vec![WARM.to_string()]),
+            copy_paths: None,
         },
     )
     .unwrap();
@@ -424,7 +468,12 @@ fn assert_invariants(repo: &Repo, backend: &SimBackend) {
     for info in &infos {
         let name = &info.meta.name;
         assert!(info.mounted, "sim clone should be attached: {name}");
-        assert_clean_worktree(repo, name);
+        let wt = repo.clone_worktree(name);
+        assert!(wt.is_dir());
+        assert_eq!(
+            fs::read_to_string(wt.join("node_modules/x.js")).unwrap(),
+            "installed\n"
+        );
         assert_admin_matches(repo, name);
         let head = git::head_commit(&repo.clone_worktree(name)).unwrap();
         let branch = git::run(
@@ -453,17 +502,18 @@ fn assert_invariants(repo: &Repo, backend: &SimBackend) {
         assert_eq!(meta.commit, golden.commit);
         assert!(backend.pool_slot_live(repo, slot, &mount));
     }
-    let trash_root = repo.trash_dir();
-    if let Ok(mut entries) = fs::read_dir(&trash_root) {
-        assert!(
-            entries.next().is_none(),
-            "trash entries left after synchronous reap"
-        );
+    for item in trash::list(repo).unwrap() {
+        let entry_dir = repo.trash_dir().join(&item.id);
+        assert!(entry_dir.join("clone").is_dir());
+        assert!(entry_dir.join("admin").is_dir());
+        assert!(!item.entry.name.is_empty());
+        assert!(!item.entry.branch.is_empty());
+        assert!(!item.entry.head.is_empty());
+        assert_eq!(item.entry.admin, repo.admin_name(&item.entry.name));
     }
     if let Ok(entries) = fs::read_dir(&repo.clone_root) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            assert!(!name.starts_with(".supertree-trash-"));
             if name.starts_with(".supertree-pool-") {
                 let slot: u32 = name
                     .trim_start_matches(".supertree-pool-")
@@ -497,11 +547,18 @@ fn config_and_meta_roundtrip_property() {
             let inner = rng.pick(&["echo hi", "a=b", "make -j8", "x"]);
             warm_steps.push(format!("{inner} # {index}"));
         }
+        let copy_count = rng.below(4) as usize;
+        let mut copy_paths = Vec::new();
+        for index in 0..copy_count {
+            let candidate = rng.pick(&[".env", ".env.local", "secrets/token", "config/local=dev"]);
+            copy_paths.push(format!("{candidate}.{index}"));
+        }
         let config = Config {
             base,
             image_size,
             pool_depth,
             warm_steps,
+            copy_paths,
         };
         let config_path = root.at(&[&format!("config-{iteration}")]);
         config.save(&config_path).unwrap();
@@ -510,6 +567,7 @@ fn config_and_meta_roundtrip_property() {
         assert_eq!(loaded.image_size, config.image_size);
         assert_eq!(loaded.pool_depth, config.pool_depth);
         assert_eq!(loaded.warm_steps, config.warm_steps);
+        assert_eq!(loaded.copy_paths, config.copy_paths);
 
         let generation = (rng.below(1000) + 1) as u32;
         let commit = format!("{:040x}", rng.next());
@@ -558,16 +616,26 @@ fn config_and_meta_roundtrip_property() {
         assert_eq!(loaded_clone.created_at, clone_meta.created_at);
 
         let trash = TrashEntry {
-            mount: format!("/tmp/hidden-{iteration}"),
+            mount: format!("/tmp/mount-{iteration}"),
+            hidden: format!("/tmp/hidden-{iteration}"),
             name: format!("name-{iteration}"),
+            branch: format!("branch-{iteration}"),
+            head: commit.clone(),
+            admin: format!("supertree-name-{iteration}"),
             force: rng.below(2) == 0,
+            created_at: rng.next(),
         };
         let trash_path = root.at(&[&format!("trash-{iteration}")]);
         trash.save(&trash_path).unwrap();
         let loaded_trash = TrashEntry::load(&trash_path).unwrap();
         assert_eq!(loaded_trash.mount, trash.mount);
+        assert_eq!(loaded_trash.hidden, trash.hidden);
         assert_eq!(loaded_trash.name, trash.name);
+        assert_eq!(loaded_trash.branch, trash.branch);
+        assert_eq!(loaded_trash.head, trash.head);
+        assert_eq!(loaded_trash.admin, trash.admin);
         assert_eq!(loaded_trash.force, trash.force);
+        assert_eq!(loaded_trash.created_at, trash.created_at);
     }
 }
 
@@ -598,6 +666,12 @@ fn kv_rejects_unsafe_values_and_roundtrips() {
     assert!(validate_warm_steps(&too_many).is_err());
     too_many.clear();
     assert!(validate_warm_steps(&too_many).is_ok());
+    assert!(validate_copy_paths(&[".env".to_string(), "config/local".to_string()]).is_ok());
+    assert!(validate_copy_paths(&["/etc/passwd".to_string()]).is_err());
+    assert!(validate_copy_paths(&["../secret".to_string()]).is_err());
+    assert!(validate_copy_paths(&["a/./b".to_string()]).is_err());
+    assert!(validate_copy_paths(&["".to_string()]).is_err());
+    assert!(validate_copy_paths(&vec![".env".to_string(); 65]).is_err());
 }
 
 #[test]
@@ -703,6 +777,8 @@ fn stateful_operations_preserve_invariants() {
             trash::remove(&repo, &backend, &tasks, &name, false, false).unwrap();
         }
         assert_invariants(&repo, &backend);
+        trash::empty(&repo, &backend).unwrap();
+        assert!(trash::list(&repo).unwrap().is_empty());
     }
     golden::deinit(&repo, &backend).unwrap();
     assert!(!repo.state_dir.exists());
@@ -873,17 +949,24 @@ fn background_tasks_respect_locks_and_deletion() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(entries.len(), 1);
+    let before = backend.settle_calls.get();
     let guard = FileLock::acquire(&repo.state_dir.join("refresh.lock")).unwrap();
     trash::reap_background(&repo, &backend, &entries[0]).unwrap();
-    assert!(entries[0].is_dir(), "reaper ignored refresh lock");
+    assert_eq!(backend.settle_calls.get(), before);
     drop(guard);
     backend.volume_mounted.set(false);
     trash::reap_background(&repo, &backend, &entries[0]).unwrap();
-    assert!(entries[0].is_dir(), "reaper acted while volume unavailable");
+    assert_eq!(backend.settle_calls.get(), before);
     backend.volume_mounted.set(true);
     trash::reap_background(&repo, &backend, &entries[0]).unwrap();
-    assert!(!entries[0].exists());
+    assert_eq!(backend.settle_calls.get(), before + 1);
+    assert!(entries[0].is_dir(), "settle must retain trash for restore");
     assert_invariants(&repo, &backend);
+    assert!(trash::restore(&repo, &backend, "b1").is_ok());
+    assert_invariants(&repo, &backend);
+    trash::remove(&repo, &backend, &NoopTasks, "b1", false, false).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    assert!(trash::list(&repo).unwrap().is_empty());
     golden::deinit(&repo, &backend).unwrap();
     assert!(!repo.state_dir.exists());
     pool::refill_background(&repo, &backend).unwrap();
@@ -914,4 +997,244 @@ fn force_rm_and_mount_ensure_volume_when_detached() {
     clone::mount(&repo, &backend, None).unwrap();
     assert!(backend.volume_mounted.get());
     assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn restore_roundtrip_and_conflicts() {
+    let root = TempRoot::new("restore");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    let wt = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    let head = git::head_commit(&wt).unwrap();
+    trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap();
+    assert!(clone::list(&repo, &backend).unwrap().is_empty());
+    assert_eq!(trash::list(&repo).unwrap().len(), 1);
+    let restored = trash::restore(&repo, &backend, "b1").unwrap();
+    assert_eq!(restored, wt);
+    assert_eq!(git::head_commit(&wt).unwrap(), head);
+    assert_clean_worktree(&repo, "b1");
+    assert_invariants(&repo, &backend);
+
+    fs::write(wt.join("src/a.txt"), "dirty\n").unwrap();
+    trash::remove(&repo, &backend, &tasks, "b1", true, false).unwrap();
+    let restored = trash::restore(&repo, &backend, "b1").unwrap();
+    assert_eq!(
+        fs::read_to_string(restored.join("src/a.txt")).unwrap(),
+        "dirty\n"
+    );
+    assert!(!git::status_porcelain(&restored).unwrap().is_empty());
+    fs::write(restored.join("src/a.txt"), "v1\n").unwrap();
+    assert!(git::status_porcelain(&restored).unwrap().is_empty());
+
+    trash::remove(&repo, &backend, &tasks, "b1", false, true).unwrap();
+    assert!(git::branch_head(&repo.main_root, "b1").is_none());
+    trash::restore(&repo, &backend, "b1").unwrap();
+    assert_eq!(git::branch_head(&repo.main_root, "b1").unwrap(), head);
+    assert_clean_worktree(&repo, "b1");
+
+    trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap();
+    let item_id = trash::list(&repo).unwrap()[0].id.clone();
+    clone::new_clone_with(
+        &repo,
+        &backend,
+        &tasks,
+        "other",
+        &clone::NewOptions {
+            name: Some("b1".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let error = trash::restore(&repo, &backend, &item_id).unwrap_err();
+    assert!(error.contains("already exists"));
+    trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap();
+    let items = trash::list(&repo).unwrap();
+    assert_eq!(items.len(), 2);
+    let error = trash::restore(&repo, &backend, "b1").unwrap_err();
+    assert!(error.contains("multiple"));
+    let newest = items[0].id.clone();
+    trash::restore(&repo, &backend, &newest).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    assert!(trash::list(&repo).unwrap().is_empty());
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn copy_paths_copy_fresh_from_main_checkout() {
+    let root = TempRoot::new("copy");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    fs::write(repo.main_root.join(".env.local"), "A=1\n").unwrap();
+    assert!(
+        golden::init(
+            &repo,
+            &backend,
+            BuildOptions {
+                pool_depth: Some(1),
+                warm_steps: Some(vec![WARM.to_string()]),
+                copy_paths: Some(vec![".env.local".to_string()]),
+                ..Default::default()
+            },
+        )
+        .is_ok()
+    );
+    let b1 = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
+    assert!(git::status_porcelain(&b1).unwrap().is_empty());
+    fs::write(repo.main_root.join(".env.local"), "A=2\n").unwrap();
+    let b2 = clone::new_clone(&repo, &backend, &tasks, "b2", None).unwrap();
+    assert_eq!(fs::read_to_string(b2.join(".env.local")).unwrap(), "A=2\n");
+    assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
+    assert_invariants(&repo, &backend);
+    let _ = tasks;
+}
+
+#[test]
+fn new_base_and_existing_branch_property() {
+    let root = TempRoot::new("newmode");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    let c1 = git::head_commit(&repo.main_root).unwrap();
+    assert!(git::run(&repo.main_root, &["checkout", "-q", "-b", "side"]).is_ok());
+    fs::write(repo.main_root.join("src/a.txt"), "side\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "side"]).is_ok());
+    assert!(git::run(&repo.main_root, &["checkout", "-q", "main"]).is_ok());
+    fs::write(repo.main_root.join("src/a.txt"), "main2\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "main2"]).is_ok());
+    let c2 = git::head_commit(&repo.main_root).unwrap();
+    let golden_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta"))
+        .unwrap()
+        .commit;
+    assert_eq!(golden_commit, c1);
+
+    let existing = clone::new_clone_with(
+        &repo,
+        &backend,
+        &tasks,
+        "side",
+        &clone::NewOptions {
+            existing: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        git::head_commit(&existing).unwrap(),
+        git::branch_head(&repo.main_root, "side").unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(existing.join("src/a.txt")).unwrap(),
+        "side\n"
+    );
+    assert!(git::status_porcelain(&existing).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(existing.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    let duplicate = clone::new_clone_with(
+        &repo,
+        &backend,
+        &tasks,
+        "side",
+        &clone::NewOptions {
+            name: Some("side2".to_string()),
+            existing: true,
+            ..Default::default()
+        },
+    );
+    assert!(duplicate.is_err());
+    let main_existing = clone::new_clone_with(
+        &repo,
+        &backend,
+        &tasks,
+        "main",
+        &clone::NewOptions {
+            name: Some("maincopy".to_string()),
+            existing: true,
+            ..Default::default()
+        },
+    );
+    assert!(main_existing.is_err());
+    let based = clone::new_clone_with(
+        &repo,
+        &backend,
+        &tasks,
+        "from-base",
+        &clone::NewOptions {
+            base: Some(c2.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(git::head_commit(&based).unwrap(), c2);
+    assert_eq!(
+        fs::read_to_string(based.join("src/a.txt")).unwrap(),
+        "main2\n"
+    );
+    assert!(git::status_porcelain(&based).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(based.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    assert!(
+        clone::new_clone_with(
+            &repo,
+            &backend,
+            &tasks,
+            "bad",
+            &clone::NewOptions {
+                base: Some(c1),
+                existing: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn fork_preserves_commits_and_uncommitted_changes() {
+    let root = TempRoot::new("fork");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    let source = clone::new_clone(&repo, &backend, &tasks, "src", None).unwrap();
+    fs::write(source.join("src/a.txt"), "committed\n").unwrap();
+    assert!(git::run(&source, &["add", "-A"]).is_ok());
+    assert!(git::run(&source, &["commit", "-qm", "work"]).is_ok());
+    let source_head = git::head_commit(&source).unwrap();
+    fs::write(source.join("src/a.txt"), "dirty-fork\n").unwrap();
+    let fork = clone::fork_clone(&repo, &backend, "src", "fork-branch", None).unwrap();
+    assert_ne!(fork, source);
+    assert_eq!(git::head_commit(&fork).unwrap(), source_head);
+    assert_eq!(
+        git::branch_head(&repo.main_root, "fork-branch").unwrap(),
+        source_head
+    );
+    assert_eq!(
+        fs::read_to_string(fork.join("src/a.txt")).unwrap(),
+        "dirty-fork\n"
+    );
+    assert!(!git::status_porcelain(&fork).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(fork.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    assert_eq!(git::head_commit(&source).unwrap(), source_head);
+    assert_invariants(&repo, &backend);
+    assert!(clone::fork_clone(&repo, &backend, "missing", "other-fork", None).is_err());
+    assert!(clone::fork_clone(&repo, &backend, "src", "fork-branch", None).is_err());
+    trash::remove(&repo, &backend, &tasks, "src", true, false).unwrap();
+    trash::remove(&repo, &backend, &tasks, "fork-branch", true, false).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    golden::deinit(&repo, &backend).unwrap();
 }

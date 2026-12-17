@@ -2,6 +2,7 @@ pub mod backend;
 pub mod clone;
 pub mod git;
 pub mod golden;
+pub mod local;
 pub mod lock;
 pub mod model;
 pub mod pool;

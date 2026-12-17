@@ -24,21 +24,6 @@ Design, benchmarks, fault model, and property tests: [docs/design.md](docs/desig
 - `git` 2.31 or newer (`rev-parse --path-format=absolute`)
 - Rust 1.88+ to build (no third-party crates)
 
-## Agent skill
-
-A ready-to-install Agent Skill lives in `skills/supertree/SKILL.md`. Copy it into the
-skills directory your agent reads:
-
-```sh
-# Claude Code
-mkdir -p ~/.claude/skills && cp -R skills/supertree ~/.claude/skills/supertree
-
-# OpenCode
-mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/skills/supertree
-```
-
-Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
-
 ## Build and install
 
 ```sh
@@ -63,37 +48,54 @@ cd "$wt"
 ## Commands
 
 ```
-supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]...
-supertree new <branch> [--name <name>]
+supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+supertree new <branch> [--name <name>] [--base <ref>] [--existing]
+supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree rm <name> [--force] [--delete-branch]
+supertree trash [empty]
+supertree restore <name|id>
 supertree mount [name]
-supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]...
+supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
 supertree gc
 supertree deinit
 ```
 
 - `init` builds golden generation 1: detached worktree at the base branch inside new
-  copy-on-write storage, then each `--warm` command in order. Without `--base`, the base
-  is `origin/HEAD` if present, else `main`, `master`, or the current branch. `--pool` is
-  the number of warm clones kept ahead, 1 to 16, default 1. `--size` defaults to `300G`.
+  copy-on-write storage, copies configured local `--copy` files if present, then runs
+  each `--warm` command in order. Without `--base`, the base is `origin/HEAD` if present,
+  else `main`, `master`, or the current branch. `--pool` is the number of warm clones kept
+  ahead, 1 to 16, default 1. `--size` defaults to `300G`. `--copy` accepts repeatable
+  relative file or symlink paths (for example `.env.local`) and copies their current main
+  checkout contents into the golden worktree and fresh into every new clone.
 - `new <branch>` creates a new branch at the golden commit (fails if it exists) and a
-  clone named after the branch, or `--name`. Each `new` claims a warm pool slot when one
-  is ready, otherwise clones the golden storage directly. A detached refill restores the
-  pool in the background.
+  clone named after the branch, or `--name`. `--base <ref>` starts the new branch at
+  another commit. `--existing` checks out an existing branch that is not already checked
+  out in another worktree. When the target commit differs from the golden commit, tracked
+  files are reset to it while ignored warm files remain. Each new clone copies configured
+  local files fresh from the main checkout. Pool slots are claimed in O(1); a detached
+  refill restores the pool.
+- `fork <source> <branch>` creates a new clone and branch from another clone's live
+  storage, preserving its commits, staged index, ignored files, and uncommitted changes.
+  The source clone must be mounted. `--name` overrides the clone directory name.
 - `ls` lists clones with branch, mount state, and worktree path.
 - `rm <name>` refuses if the clone is unmounted or has uncommitted changes, unless
-  `--force`. It deletes the worktree registration and returns after moving the clone to
-  the hidden trash path; a detached reaper unmounts and deletes its storage.
-  `--delete-branch` runs `git branch -d`; the branch is kept with a warning if Git refuses.
+  `--force`. It moves the clone storage, state, and Git admin registration into retained
+  trash and returns immediately; `--delete-branch` also runs `git branch -d`. Trashed
+  clones can be restored later.
+- `trash` lists retained clones with id, name, and original path. `trash empty` purges
+  all trash entries and frees their storage. `gc` retries background settle (macOS
+  detach) for busy trash entries.
+- `restore <name|id>` restores a trashed clone, its worktree registration, and its branch
+  if it was deleted. Uncommitted changes and dirty index state from before removal are
+  preserved. If multiple trashed clones share a name, pass the id from `supertree trash`.
 - `mount [name]` reattaches one macOS clone or remounts the Linux repo volume so clones
   are visible again after a reboot.
 - `refresh` rebuilds the golden storage as the next generation from stored config, runs
   all warm steps again, swaps the current generation, removes the old one, and replaces
   stale pool slots. Existing clones are untouched.
-- `gc` retries trash entries whose background deletion failed because storage was busy.
 - `deinit` removes state, pool slots, and the empty clone root. It refuses while clones or
-  unfinished trash entries exist.
+  retained trash entries exist; run `supertree trash empty` first.
 
 Everything works from inside any supertree clone too; state resolves through Git's common
 directory.
@@ -101,18 +103,18 @@ directory.
 ## Layout
 
 ```
-<repo>/.git/supertree/            state, config, metas, locks, logs
+<repo>/.git/supertree/            state, config, metas, locks, logs, trash
 <repo>.supertree/<name>/<repo>    worktree
 
 macOS: <name> is a mounted sparseimage volume, cached pool slots are mounted ahead.
-Linux: <repo>.git/supertree/pool.btrfs is mounted once at <repo>.supertree;
+Linux: <repo>/.git/supertree/pool.btrfs is mounted once at <repo>.supertree;
        golden, pool slots, clones, and hidden trash are btrfs subvolumes in it.
 ```
 
 Clones are locked Git worktrees (`git worktree list` shows `locked`) so `git worktree
 remove` cannot bypass supertree's storage handling.
 
-## Measured (macOS 0.1 backend, unchanged in 0.2)
+## Measured (macOS backend, unchanged in 0.3)
 
 Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS, 5000 tracked files + 20000 ignored files.
 clove v0.1.22 (`c088e9d5`) `bench_new` release example, in-process timings. supertree CLI
@@ -133,14 +135,16 @@ Linux is functionally verified in a privileged Docker container, not benchmarked
 cargo test --release
 ```
 
-- `crates/supertree/tests/e2e.rs`: real CLI lifecycle, mount detach/remount, refresh
-  generation swap, warm failure rollback, and cleanup, run on the host platform.
-- `crates/supertree-core/tests/properties.rs`: deterministic property tests for config/meta
-  roundtrips, key-value validation, name sanitization, randomized stateful
-  new/rm/refresh/refill sequences with a simulated backend and synchronous tasks, and
-  regression properties for claim failure fallback, trash rollback, activation failure
-  cleanup, failed init rollback, failed refresh preservation, background task lock and
-  deletion races, and volume ensure on force rm and mount.
+- `crates/supertree/tests/e2e.rs`: real CLI lifecycle with trash/restore, mount
+  detach/remount, refresh generation swap, warm failure rollback, copy paths, existing
+  branch, base commit, fork, restore by id, and cleanup, run on the host platform.
+- `crates/supertree-core/tests/properties.rs`: deterministic property tests for config,
+  metadata, copy paths, name sanitization, randomized stateful
+  new/rm/refresh/refill sequences, restore roundtrip and conflict cases, copy freshness,
+  new base/existing modes, fork preservation, and regression properties for claim failure
+  fallback, trash rollback, activation failure cleanup, failed init rollback, failed
+  refresh preservation, background task lock/volume races, and volume ensure on force rm
+  and mount.
 - `platform/linux.rs` unit property tests for image size parsing.
 
 Linux in Docker (privileged for btrfs loop mounts):
@@ -152,16 +156,34 @@ docker run --rm --privileged -v "$PWD":/work -w /work \
    cargo test --workspace --release --locked'
 ```
 
-## Limitations in 0.2
+## Agent skill
+
+A ready-to-install Agent Skill lives in `skills/supertree/SKILL.md`. Copy it into the
+skills directory your agent reads:
+
+```sh
+# Claude Code
+mkdir -p ~/.claude/skills && cp -R skills/supertree ~/.claude/skills/supertree
+
+# OpenCode
+mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/skills/supertree
+```
+
+Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
+
+## Limitations in 0.3
 
 - Linux needs `btrfs-progs` plus permission to mount the per-repo btrfs image once
   (root, fstab, or `sudo -n`). There is no unprivileged ext4 fallback.
 - macOS 26 ASIF images are not used; macOS uses classic sparseimages.
-- `new` creates new branches only; existing branch checkout and detached clones are not
-  supported.
-- Warm commands rerun in full on `refresh`; no toolchain detection, incremental input
-  hashing, or copying local env files.
-- No submodule or LFS special handling beyond what `git worktree add` and warm commands do.
-- No trash restore, checkpoints, fork, disk usage reporting, TUI, or agent harness setup.
+- `--existing` cannot check out a branch already active in another worktree; detached
+  clones are not supported.
+- Warm commands rerun in full on `refresh`; no automatic toolchain detection or
+  incremental warm input hashing.
+- `--copy` handles files and symlinks only, not directories or glob patterns.
+- Trash entries do not auto-expire; run `supertree trash empty` to purge them.
+- Fork requires the source clone to be mounted.
+- No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
+- No checkpoints, disk usage reporting, TUI, desktop app, or agent harness setup.
 - A crash in the middle of `new` can leave partial state needing manual cleanup; there is
   no automatic interrupted-create GC yet.

@@ -55,12 +55,15 @@ that do not make a good directory name.
 ## Commands
 
 ```text
-supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]...
-supertree new <branch> [--name <name>]
+supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+supertree new <branch> [--name <name>] [--base <ref>] [--existing]
+supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree rm <name> [--force] [--delete-branch]
+supertree trash [empty]
+supertree restore <name|id>
 supertree mount [name]
-supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]...
+supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
 supertree gc
 supertree deinit
 ```
@@ -69,24 +72,32 @@ supertree deinit
   `master`, or the current branch. `--warm` runs once in order inside the golden
   worktree; repeat the flag for multiple commands. `--pool` is the number of warm clones
   kept ready ahead (1 to 16, default 1). `--size` is the sparse image maximum (default
-  `300G`).
-- `new <branch>`: create a new branch at the golden commit and a worktree for it. It
-  fails if the branch exists. Each clone is named after the branch unless `--name` is
-  given. A warm pool slot is claimed in O(1); without one, the golden storage is copied
-  directly. A background task refills the pool.
+  `300G`). `--copy` lists relative local file or symlink paths copied fresh from the main
+  checkout into new clones.
+- `new <branch>`: create a new branch at the golden commit and a worktree for it. `--base
+  <ref>` starts from another commit. `--existing` checks out an existing branch not active
+  in another worktree. Each clone is named after the branch unless `--name` is given.
+  A warm pool slot is claimed in O(1); without one, the golden storage is copied directly.
+  A background task refills the pool.
+- `fork <source> <branch>`: create a clone and new branch from another mounted clone's
+  live state, including its commits, index, ignored files, and uncommitted changes.
 - `ls`: table of clones with name, branch, mounted/detached state, and path.
-- `rm <name>`: removes a clean clone. Refuses if the clone is unmounted or has
-  uncommitted changes unless `--force`. The worktree disappears immediately; a detached
-  reaper frees storage. `--delete-branch` also deletes the branch with `git branch -d`
-  and warns if Git keeps it.
+- `rm <name>`: removes a clean clone into retained trash. Refuses if the clone is
+  unmounted or has uncommitted changes unless `--force`. The worktree disappears
+  immediately; `--delete-branch` also deletes the branch with `git branch -d` and warns
+  if Git keeps it.
+- `trash`: list retained removed clones with id, name, and path. `trash empty` purges all
+  trash storage.
+- `restore <name|id>`: restore a trashed clone with its admin registration, branch (recreated
+  if deleted), and any uncommitted changes. Use the id when names collide.
 - `mount [name]`: reattach detached clones after a reboot. On Linux this mounts the
   per-repo btrfs image; on macOS it attaches the clone image.
 - `refresh`: rebuild the golden storage from the stored config, rerun all warm commands,
   swap generations, and replace pool entries. Existing clones are untouched. Run it after
   the base branch moves if new worktrees should start from the new commit.
-- `gc`: retry trash entries whose background cleanup failed because storage was busy.
+- `gc`: retry background settle (macOS detach) for busy trash entries.
 - `deinit`: remove state, pool entries, and the empty clone root. Refuses while clones or
-  unfinished trash entries exist.
+  retained trash entries exist; run `supertree trash empty` first.
 
 ## Agent workflow rules
 
@@ -99,9 +110,11 @@ supertree deinit
 - Never run `git worktree remove` on a supertree clone. Clones are locked Git worktrees
   and their storage is managed by supertree; use `supertree rm`.
 - Never delete `.git/supertree`, `.supertree-pool-*`, or `.supertree-trash-*` by hand.
-- If `supertree new` fails because the branch exists, choose a fresh branch name or use
-  plain Git if the user really wants to check out an existing branch. Supertree 0.2 only
-  creates new branches and cannot check out an existing branch or detached HEAD.
+- If `supertree new` fails because the branch exists, use `--existing` only when that
+  branch is not active in another worktree, or choose a fresh branch name. Detached HEAD
+  clones are not supported.
+- Removing a clone keeps it in trash. Use `supertree restore <name|id>` to recover it,
+  and `supertree trash empty` before `deinit` or when cleanup is wanted.
 - Do not carry uncommitted changes into a new worktree through supertree. Commit them or
   copy them explicitly after creating the clone.
 - When a task is done and its changes are merged or preserved, clean up with
@@ -134,22 +147,26 @@ supertree deinit
 ## Troubleshooting
 
 - `run supertree init`: the repo has no golden generation yet.
-- `branch <name> already exists`: choose a new branch name; existing-branch checkout is
-  not supported in 0.2.
+- `branch <name> already exists`: choose a new branch name, or pass `--existing` if it is
+  not checked out in another worktree.
 - `clone is not mounted` on rm: run `supertree mount <name>` first, or use `--force` if
   the user accepts discarding the clone.
 - `has uncommitted changes`: commit, stash, or copy the changes before removing, unless
   the user explicitly wants them discarded.
-- `trash entries are still detaching; run supertree gc and retry`: wait briefly, run
-  `supertree gc`, then retry `deinit`.
+- `trash holds removed clones; run supertree trash empty first`: run `supertree trash
+  empty` (or `supertree gc` first if an entry reports busy storage), then retry `deinit`.
+- `clone is not mounted` on fork: run `supertree mount <source>` first.
 - `missing btrfs-progs` or mount permission error on Linux: install `btrfs-progs` and
   use root/sudo or an `/etc/fstab` entry as described in the project README.
 
 ## Limits
 
 - macOS and Linux only; no Windows backend.
-- New branches only; no existing-branch or detached checkout.
-- Warm steps rerun fully on `refresh`; no automatic toolchain detection or env-file copy.
+- New branches and `--existing` branches only; no detached HEAD checkout.
+- Warm steps rerun fully on `refresh`; no automatic toolchain detection or incremental
+  warm hashing.
+- `--copy` handles files and symlinks, not directories or globs.
+- Trash does not auto-expire; run `supertree trash empty`.
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.
-- No trash restore, checkpoints, fork, disk usage reporting, or TUI.
+- No checkpoints, disk usage reporting, TUI, desktop app, or agent harness setup.
 - A crash during `new` can leave partial state requiring manual cleanup.

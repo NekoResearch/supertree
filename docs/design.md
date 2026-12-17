@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.2)
+## Layered architecture (0.3)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -20,6 +20,7 @@ crates/supertree-core/      library, no platform storage calls
   pool.rs                   warm pool slots, refill, claim protocol
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
+  local.rs                  configured local file copy from main checkout
   util.rs, lock.rs          atomic files, key-value records, flock
 
 crates/supertree/           binary crate, platform selection and CLI
@@ -114,6 +115,31 @@ Subvolume create, snapshot, rename, and delete work unprivileged when the filesy
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
 
+## Added in 0.3
+
+- Trash retention and restore. `rm` moves storage, clone state, and the Git worktree
+  admin directory into `state/trash/<id>`, records the branch, head commit, original
+  mount, hidden mount, and admin name, and spawns a settle task. macOS settle detaches the
+  hidden mounted clone image but keeps the image in trash; Linux keeps the hidden
+  subvolume. `restore <name|id>` moves admin, state, and storage back, recreates a deleted
+  branch at the stored head when needed, rejects moved branches or name/mount conflicts,
+  and rolls back on failure. `trash` lists entries, `trash empty` purges storage and
+  entries, `deinit` refuses while trash exists. `rm` still returns before background
+  settle.
+- Fork. `fork <source> <branch>` copies the source clone's storage (macOS flush with
+  `F_FULLFSYNC` then `clonefile` of the source image; Linux btrfs snapshot of the source
+  subvolume), copies the source admin index, creates a new branch at the source HEAD, and
+  registers a new admin. Commits, staged index, ignored files, and uncommitted changes are
+  preserved; source must be mounted.
+- Local file copy. `Config.copy_paths` stores up to 64 relative file/symlink paths
+  (validated segments, no absolute paths, no `.`/`..`). Golden build copies them before
+  warm, and every new/forked clone receives fresh copies from the main checkout for new
+  clones.
+- New options. `new --base <ref>` creates a branch at another commit; `new --existing`
+  checks out an existing branch not already checked out in a worktree. If the target
+  commit differs from the golden commit, `git reset --hard` syncs tracked files and index
+  while leaving ignored warm files.
+
 ## Warm pool and concurrency
 
 macOS and Linux both keep pool depth 1..16, default 1. On Linux the snapshot is fast
@@ -165,7 +191,10 @@ not benchmarked yet, only verified functionally.
   `new`, failed warm init rollback, failed refresh preserving the old generation and
   clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
   refresh lock is held or storage is unmounted, background tasks never recreating state
-  after deinit, and `rm --force` / `mount` ensuring the Linux volume is mounted first.
+  after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, copy
+  path validation rejecting `a/./b`, restore roundtrip preserving dirty state and
+  recreating deleted branches, copy freshness from main, base/existing new modes, and fork
+  preserving commits and dirty state.
 
 ## Limits
 
@@ -174,6 +203,7 @@ not benchmarked yet, only verified functionally.
 | Pool depth | 1 to 16, default 1, validated on read and write |
 | Clone name | 64 bytes max, ASCII alphanumeric plus `.`, `_`, `-`, no leading `.` |
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
+| Copy paths | 64 max, relative normal segments only, each at most 4096 bytes |
 | Config field | 4096 bytes max, no newlines |
 | Pool cleanup slots | 256 max before `deinit` refuses |
 | Image size | configured max, default 300G; Linux parses K/M/G/T binary units up to 1 EiB |
@@ -193,7 +223,10 @@ not benchmarked yet, only verified functionally.
   failures and activation failures are both covered by property tests.
 - `rm` failure before the trash entry completes relocates the clone back and leaves it
   registered; a failed relocate is covered by a property test.
-- Busy macOS volumes or Linux reaper failures leave the trash entry for `gc`.
+- Restore validates target paths, branch state, admin and clone storage before moving;
+  failures roll back admin, state, and recreated branch.
+- Busy macOS volumes leave trash entries for `gc`; trash empty surfaces errors for entries
+  that could not be purged.
 - Reboot detaches macOS clone volumes and the Linux btrfs volume. `ls` shows clones
   detached; `mount` reattaches. On Linux mounting needs the configured privilege path.
 - Disk full or platform command failure returns the underlying error and runs cleanup.
@@ -201,8 +234,10 @@ not benchmarked yet, only verified functionally.
 
 ## Roadmap
 
-- Trash restore, fork from clone, checkpoints, disk usage accounting.
-- Incremental warm-step skipping, env-file copy, toolchain detection.
+- Checkpoints, disk usage accounting, and prune/stale-clone cleanup.
+- Incremental warm-step skipping and toolchain detection.
+- Trash auto-expiry retention policy.
 - Linux fallback for unprivileged/no-btrfs hosts (XFS reflink or documented ext4 limit).
 - Subprocess timeouts and interrupted-create GC.
 - macOS 26 ASIF attach path once testable.
+- TUI, desktop app, and agent hooks.

@@ -131,6 +131,39 @@ pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) {
         .output();
 }
 
+pub fn branch_head(main_root: &Path, branch: &str) -> Option<String> {
+    assert!(main_root.is_absolute());
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(main_root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    validate_commit(&commit).ok()?;
+    Some(commit)
+}
+
+pub fn worktree_branches(main_root: &Path) -> Res<Vec<String>> {
+    assert!(main_root.is_absolute());
+    let out = run(main_root, &["worktree", "list", "--porcelain"])?;
+    let mut branches = Vec::new();
+    for line in out.lines() {
+        if let Some(full) = line.strip_prefix("branch refs/heads/") {
+            branches.push(full.to_string());
+        }
+    }
+    Ok(branches)
+}
+
 pub fn delete_branch(main_root: &Path, branch: &str) -> Res<()> {
     assert!(main_root.is_absolute());
     assert!(!branch.is_empty());
@@ -168,6 +201,12 @@ pub fn head_commit(dir: &Path) -> Res<String> {
     let commit = out.trim().to_string();
     validate_commit(&commit)?;
     Ok(commit)
+}
+
+pub fn reset_hard(wt: &Path, commit: &str) -> Res<()> {
+    assert!(wt.is_absolute());
+    validate_commit(commit)?;
+    run(wt, &["reset", "--hard", commit]).map(|_| ())
 }
 
 pub fn status_porcelain(wt: &Path) -> Res<String> {

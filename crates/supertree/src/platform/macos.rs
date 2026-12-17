@@ -1,6 +1,7 @@
 use std::ffi::{CString, OsString, c_char};
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,10 @@ pub struct MacBackend;
 
 unsafe extern "C" {
     fn clonefile(src: *const c_char, dst: *const c_char, flags: u32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
 }
+
+const F_FULLFSYNC: i32 = 51;
 
 fn os(text: &str) -> OsString {
     OsString::from(text)
@@ -182,6 +186,20 @@ fn is_mounted(path: &Path) -> bool {
     meta.is_dir() && meta.dev() != parent_meta.dev()
 }
 
+fn flush_mount(mount: &Path) -> Res<()> {
+    assert!(mount.is_absolute());
+    let dir = fs::File::open(mount).map_err(|e| format!("open {}: {e}", mount.display()))?;
+    let rc = unsafe { fcntl(dir.as_raw_fd(), F_FULLFSYNC, 0) };
+    if rc != 0 {
+        return Err(format!(
+            "flush {}: {}",
+            mount.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 fn write_never_index(mount: &Path) -> Res<()> {
     assert!(mount.is_absolute());
     let path = mount.join(".metadata_never_index");
@@ -318,8 +336,50 @@ impl Backend for MacBackend {
         })
     }
 
+    fn trash_settle(&self, _repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()> {
+        detach_and_clear(hidden_mount, force)
+    }
+
+    fn trash_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        mount: &Path,
+        hidden_mount: &Path,
+        _force: bool,
+    ) -> Res<()> {
+        if is_mounted(hidden_mount) {
+            detach(hidden_mount, true)?;
+        }
+        if !is_mounted(hidden_mount) && hidden_mount.exists() {
+            fs::remove_dir_all(hidden_mount)
+                .map_err(|e| format!("remove {}: {e}", hidden_mount.display()))?;
+        }
+        Backend::clone_mount(self, repo, name, mount)
+    }
+
     fn trash_delete(&self, _repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()> {
         detach_and_clear(hidden_mount, force)
+    }
+
+    fn clone_fork(
+        &self,
+        repo: &Repo,
+        source_name: &str,
+        source_mount: &Path,
+        target_name: &str,
+        _target_mount: &Path,
+    ) -> Res<()> {
+        if !is_mounted(source_mount) {
+            return fail(format!(
+                "source clone `{source_name}` is not mounted; run `supertree mount {source_name}` first"
+            ));
+        }
+        flush_mount(source_mount)?;
+        clone_image_file(
+            &clone_image(repo, source_name),
+            &clone_image(repo, target_name),
+        )
     }
 
     fn pool_create(

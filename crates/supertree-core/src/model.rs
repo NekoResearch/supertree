@@ -4,6 +4,7 @@ use crate::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write, validate
 
 pub const POOL_DEPTH_MAX: u32 = 16;
 pub const WARM_STEPS_MAX: usize = 64;
+pub const COPY_PATHS_MAX: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -11,6 +12,7 @@ pub struct Config {
     pub image_size: String,
     pub pool_depth: u32,
     pub warm_steps: Vec<String>,
+    pub copy_paths: Vec<String>,
 }
 
 impl Config {
@@ -27,11 +29,18 @@ impl Config {
             .map(|(_, value)| value.clone())
             .collect();
         validate_warm_steps(&warm_steps)?;
+        let copy_paths: Vec<String> = pairs
+            .iter()
+            .filter(|(key, _)| key == "copy")
+            .map(|(_, value)| value.clone())
+            .collect();
+        validate_copy_paths(&copy_paths)?;
         Ok(Self {
             base,
             image_size,
             pool_depth,
             warm_steps,
+            copy_paths,
         })
     }
 
@@ -39,6 +48,7 @@ impl Config {
         assert!(path.is_absolute());
         validate_pool_depth(self.pool_depth)?;
         validate_warm_steps(&self.warm_steps)?;
+        validate_copy_paths(&self.copy_paths)?;
         let mut pairs: Vec<(&str, String)> = vec![
             ("base", self.base.clone()),
             ("image_size", self.image_size.clone()),
@@ -46,6 +56,9 @@ impl Config {
         ];
         for step in &self.warm_steps {
             pairs.push(("warm", step.clone()));
+        }
+        for path_value in &self.copy_paths {
+            pairs.push(("copy", path_value.clone()));
         }
         kv_write(path, &pairs)
     }
@@ -64,6 +77,32 @@ pub fn validate_warm_steps(steps: &[String]) -> Res<()> {
     }
     for step in steps {
         validate_line(step, "warm step")?;
+    }
+    Ok(())
+}
+
+pub fn validate_copy_paths(paths: &[String]) -> Res<()> {
+    if paths.len() > COPY_PATHS_MAX {
+        return fail(format!("at most {COPY_PATHS_MAX} copy paths are allowed"));
+    }
+    for value in paths {
+        validate_line(value, "copy path")?;
+        let path = Path::new(value);
+        if path.is_absolute() {
+            return fail(format!("copy path must be relative: {value}"));
+        }
+        let mut count = 0u32;
+        for segment in value.split('/') {
+            count += 1;
+            if segment.is_empty() || segment == "." || segment == ".." {
+                return fail(format!(
+                    "copy path must contain only normal components: {value}"
+                ));
+            }
+        }
+        if count == 0 {
+            return fail(format!("copy path must not be empty: {value}"));
+        }
     }
     Ok(())
 }
@@ -191,8 +230,13 @@ impl CloneMeta {
 #[derive(Clone, Debug)]
 pub struct TrashEntry {
     pub mount: String,
+    pub hidden: String,
     pub name: String,
+    pub branch: String,
+    pub head: String,
+    pub admin: String,
     pub force: bool,
+    pub created_at: u64,
 }
 
 impl TrashEntry {
@@ -202,8 +246,13 @@ impl TrashEntry {
         let force = kv_one(&pairs, "force")? == "1";
         Ok(Self {
             mount: kv_one(&pairs, "mount")?,
+            hidden: kv_one(&pairs, "hidden")?,
             name: kv_one(&pairs, "name")?,
+            branch: kv_one(&pairs, "branch")?,
+            head: kv_one(&pairs, "head")?,
+            admin: kv_one(&pairs, "admin")?,
             force,
+            created_at: kv_u64(&pairs, "created_at")?,
         })
     }
 
@@ -213,8 +262,13 @@ impl TrashEntry {
             path,
             &[
                 ("mount", self.mount.clone()),
+                ("hidden", self.hidden.clone()),
                 ("name", self.name.clone()),
+                ("branch", self.branch.clone()),
+                ("head", self.head.clone()),
+                ("admin", self.admin.clone()),
                 ("force", if self.force { "1".into() } else { "0".into() }),
+                ("created_at", self.created_at.to_string()),
             ],
         )
     }

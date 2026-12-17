@@ -2,7 +2,6 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 struct Sandbox {
     root: PathBuf,
@@ -142,21 +141,10 @@ fn supertree_ok(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if check() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    check()
-}
-
 fn make_repo(sandbox: &Sandbox) -> PathBuf {
     let repo = sandbox.root.join("demo");
     fs::create_dir_all(repo.join("src")).unwrap();
-    fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+    fs::write(repo.join(".gitignore"), "node_modules/\n.env.local\n").unwrap();
     fs::write(repo.join("src").join("a.txt"), "v1\n").unwrap();
     let init = Command::new("git")
         .args(["init", "-q", "-b", "main"])
@@ -260,7 +248,26 @@ fn worktree_lifecycle() {
     assert!(!repo.join(".git/worktrees/supertree-alpha").exists());
     assert!(!clone_root.join("alpha").exists());
     assert_eq!(git_ok(&repo, &["branch", "--list", "alpha"]), "alpha");
-    assert!(wait_until(Duration::from_secs(10), || trash_empty(&repo)));
+    assert!(supertree_ok(&repo, &["trash"]).contains("alpha"));
+    let restored = supertree_ok(&repo, &["restore", "alpha"]);
+    assert_eq!(PathBuf::from(restored), alpha_path);
+    assert_eq!(
+        fs::read_to_string(alpha_path.join("src/a.txt")).unwrap(),
+        "dirty\n"
+    );
+    fs::write(alpha_path.join("src/a.txt"), "v1\n").unwrap();
+    assert_eq!(git_ok(&alpha_path, &["status", "--porcelain"]), "");
+
+    assert!(
+        supertree(&repo, &["rm", "alpha", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert_eq!(git_ok(&repo, &["branch", "--list", "alpha"]), "");
+    let restored = supertree_ok(&repo, &["restore", "alpha"]);
+    assert_eq!(PathBuf::from(restored), alpha_path);
+    assert_eq!(git_ok(&alpha_path, &["branch", "--show-current"]), "alpha");
+    assert_eq!(git_ok(&alpha_path, &["status", "--porcelain"]), "");
 
     assert!(
         supertree(&repo, &["rm", "beta", "--delete-branch"])
@@ -269,7 +276,10 @@ fn worktree_lifecycle() {
     );
     assert!(!clone_root.join("beta").exists());
     assert_eq!(git_ok(&repo, &["branch", "--list", "beta"]), "");
-    assert!(wait_until(Duration::from_secs(10), || trash_empty(&repo)));
+    let restored = supertree_ok(&repo, &["restore", "beta"]);
+    assert_eq!(PathBuf::from(restored), clone_root.join("beta/demo"));
+    assert!(git_ok(&repo, &["branch", "--list", "beta"]).contains("beta"));
+    assert!(git_ok(&repo, &["rev-parse", "--verify", "refs/heads/beta"]).len() >= 40);
 
     let pre = supertree_ok(&repo, &["new", "pre"]);
     let pre_path = PathBuf::from(&pre);
@@ -329,7 +339,20 @@ fn worktree_lifecycle() {
             .status
             .success()
     );
-    assert!(wait_until(Duration::from_secs(10), || trash_empty(&repo)));
+    assert!(
+        supertree(&repo, &["rm", "alpha", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(
+        supertree(&repo, &["rm", "beta", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree_ok(&repo, &["trash"]).contains("post"));
+    assert!(!supertree(&repo, &["deinit"]).status.success());
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(trash_empty(&repo));
     let deinit = supertree(&repo, &["deinit"]);
     assert!(
         deinit.status.success(),
@@ -365,4 +388,145 @@ fn failed_warm_rolls_back() {
     assert!(mounts.is_empty(), "left mounted: {mounts:?}");
     assert!(!sandbox.root.join("demo.supertree").exists());
     assert!(!supertree(&repo, &["new", "feature"]).status.success());
+}
+
+#[test]
+fn copy_existing_base_fork_and_trash_restore_by_id() {
+    let sandbox = Sandbox::new("features");
+    let repo = make_repo(&sandbox);
+    let clone_root = sandbox.root.join("demo.supertree");
+    fs::write(repo.join(".env.local"), "A=1\n").unwrap();
+    let init = supertree(
+        &repo,
+        &[
+            "init",
+            "--size",
+            "2g",
+            "--pool",
+            "1",
+            "--warm",
+            WARM,
+            "--copy",
+            ".env.local",
+        ],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let c1 = git_ok(&repo, &["rev-parse", "HEAD"]);
+    assert!(git(&repo, &["branch", "side", &c1]).status.success());
+    fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "c2"]).status.success());
+    let c2 = git_ok(&repo, &["rev-parse", "HEAD"]);
+
+    let alpha = PathBuf::from(supertree_ok(&repo, &["new", "alpha"]));
+    assert_eq!(
+        fs::read_to_string(alpha.join(".env.local")).unwrap(),
+        "A=1\n"
+    );
+
+    fs::write(repo.join(".env.local"), "A=2\n").unwrap();
+    let beta = PathBuf::from(supertree_ok(&repo, &["new", "beta"]));
+    assert_eq!(
+        fs::read_to_string(beta.join(".env.local")).unwrap(),
+        "A=2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(alpha.join(".env.local")).unwrap(),
+        "A=1\n"
+    );
+
+    let side = PathBuf::from(supertree_ok(&repo, &["new", "side", "--existing"]));
+    assert_eq!(side, clone_root.join("side/demo"));
+    assert_eq!(git_ok(&side, &["branch", "--show-current"]), "side");
+    assert_eq!(git_ok(&side, &["rev-parse", "HEAD"]), c1);
+    assert_eq!(git_ok(&side, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(side.join(".env.local")).unwrap(),
+        "A=2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(side.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    assert!(
+        !supertree(&repo, &["new", "side", "--existing", "--name", "side2"])
+            .status
+            .success()
+    );
+    assert!(
+        !supertree(&repo, &["new", "main", "--existing", "--name", "main2"])
+            .status
+            .success()
+    );
+
+    let based = PathBuf::from(supertree_ok(&repo, &["new", "from-base", "--base", &c2]));
+    assert_eq!(git_ok(&based, &["rev-parse", "HEAD"]), c2);
+    assert_eq!(fs::read_to_string(based.join("src/a.txt")).unwrap(), "v2\n");
+    assert_eq!(git_ok(&based, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(based.join(".env.local")).unwrap(),
+        "A=2\n"
+    );
+
+    fs::write(beta.join("src/b.txt"), "from-beta\n").unwrap();
+    assert!(git(&beta, &["add", "-A"]).status.success());
+    assert!(git(&beta, &["commit", "-qm", "beta work"]).status.success());
+    let beta_head = git_ok(&beta, &["rev-parse", "HEAD"]);
+    fs::write(beta.join("src/a.txt"), "dirty-fork\n").unwrap();
+    let fork = PathBuf::from(supertree_ok(
+        &repo,
+        &["fork", "beta", "fork-branch", "--name", "fork1"],
+    ));
+    assert_eq!(fork, clone_root.join("fork1/demo"));
+    assert_eq!(git_ok(&fork, &["rev-parse", "HEAD"]), beta_head);
+    assert_eq!(git_ok(&fork, &["branch", "--show-current"]), "fork-branch");
+    assert_eq!(
+        fs::read_to_string(fork.join("src/b.txt")).unwrap(),
+        "from-beta\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fork.join("src/a.txt")).unwrap(),
+        "dirty-fork\n"
+    );
+    assert_eq!(git_ok(&fork, &["status", "--porcelain"]), "M src/a.txt");
+    assert_eq!(
+        fs::read_to_string(fork.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+
+    assert!(
+        supertree(&repo, &["rm", "fork1", "--force"])
+            .status
+            .success()
+    );
+    assert!(!fork.exists());
+    let trash = supertree_ok(&repo, &["trash"]);
+    let id = trash
+        .lines()
+        .nth(1)
+        .and_then(|line| line.split_whitespace().next())
+        .expect("trash row")
+        .to_string();
+    let restored = PathBuf::from(supertree_ok(&repo, &["restore", &id]));
+    assert_eq!(restored, fork);
+    assert_eq!(
+        fs::read_to_string(restored.join("src/a.txt")).unwrap(),
+        "dirty-fork\n"
+    );
+    assert_eq!(git_ok(&restored, &["status", "--porcelain"]), "M src/a.txt");
+
+    for name in ["alpha", "beta", "side", "from-base", "fork1"] {
+        assert!(
+            supertree(&repo, &["rm", name, "--force", "--delete-branch"])
+                .status
+                .success(),
+            "rm {name}"
+        );
+    }
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
 }

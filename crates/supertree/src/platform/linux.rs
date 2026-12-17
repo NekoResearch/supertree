@@ -434,14 +434,56 @@ impl Backend for LinuxBackend {
         })
     }
 
+    fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
+        Ok(())
+    }
+
+    fn trash_restore(
+        &self,
+        repo: &Repo,
+        _name: &str,
+        mount: &Path,
+        hidden_mount: &Path,
+        _force: bool,
+    ) -> Res<()> {
+        self.ensure_volume(repo)?;
+        if !hidden_mount.exists() {
+            return fail(format!(
+                "trashed clone storage is missing: {}",
+                hidden_mount.display()
+            ));
+        }
+        if mount.exists() {
+            return fail(format!("{} already exists", mount.display()));
+        }
+        fs::rename(hidden_mount, mount).map_err(|e| format!("restore clone storage: {e}"))
+    }
+
     fn trash_delete(&self, repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
         if !self.volume_available(repo) {
-            return fail("btrfs storage is not mounted; mount it, then run `supertree gc`");
+            return fail(
+                "btrfs storage is not mounted; mount it, then run `supertree trash empty`",
+            );
         }
         if hidden_mount.exists() {
             subvolume_delete(hidden_mount)?;
         }
         Ok(())
+    }
+
+    fn clone_fork(
+        &self,
+        repo: &Repo,
+        source_name: &str,
+        source_mount: &Path,
+        _target_name: &str,
+        target_mount: &Path,
+    ) -> Res<()> {
+        self.ensure_volume(repo)?;
+        if !source_mount.is_dir() {
+            return fail(format!("source clone `{source_name}` is not mounted"));
+        }
+        subvolume_snapshot(source_mount, target_mount)
     }
 
     fn pool_create(

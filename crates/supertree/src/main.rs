@@ -60,16 +60,19 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.2.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.3.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
-    out.push_str("                 [--warm <cmd>]...\n");
-    out.push_str("  supertree new <branch> [--name <name>]\n");
+    out.push_str("                 [--warm <cmd>]... [--copy <path>]...\n");
+    out.push_str("  supertree new <branch> [--name <name>] [--base <ref>] [--existing]\n");
+    out.push_str("  supertree fork <source> <branch> [--name <name>]\n");
     out.push_str("  supertree ls\n");
     out.push_str("  supertree rm <name> [--force] [--delete-branch]\n");
+    out.push_str("  supertree trash [empty]\n");
+    out.push_str("  supertree restore <name|id>\n");
     out.push_str("  supertree mount [name]\n");
     out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
-    out.push_str("                    [--warm <cmd>]...\n");
+    out.push_str("                    [--warm <cmd>]... [--copy <path>]...\n");
     out.push_str("  supertree gc\n");
     out.push_str("  supertree deinit\n");
     out.push_str("  supertree help | version\n");
@@ -105,6 +108,7 @@ fn dispatch(args: &[String]) -> Res<()> {
         "init" => cmd_init(rest),
         "refresh" => cmd_refresh(rest),
         "new" => cmd_new(rest),
+        "fork" => cmd_fork(rest),
         "ls" | "list" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
@@ -120,9 +124,11 @@ fn dispatch(args: &[String]) -> Res<()> {
             let repo = Repo::discover()?;
             let backend = platform::backend();
             let count = trash::gc(&repo, backend.as_ref())?;
-            println!("supertree: reaped {count} trash entries");
+            println!("supertree: checked {count} trash entries");
             Ok(())
         }
+        "trash" => cmd_trash(rest),
+        "restore" => cmd_restore(rest),
         "deinit" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
@@ -163,6 +169,38 @@ fn cmd_refresh(args: &[String]) -> Res<()> {
 
 fn cmd_new(args: &[String]) -> Res<()> {
     let mut branch: Option<String> = None;
+    let mut options = clone::NewOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let flag = arg.split('=').next().unwrap_or(arg);
+        match flag {
+            "--name" => {
+                options.name = Some(take_value(args, &mut index, flag)?.to_string());
+            }
+            "--base" => {
+                options.base = Some(take_value(args, &mut index, flag)?.to_string());
+            }
+            "--existing" => options.existing = true,
+            _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
+            _ if branch.is_none() => branch = Some(arg.clone()),
+            _ => return fail(format!("unexpected argument `{arg}`")),
+        }
+        index += 1;
+    }
+    let Some(branch) = branch else {
+        return fail("usage: supertree new <branch> [--name <name>] [--base <ref>] [--existing]");
+    };
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    let tasks = ProcessTasks;
+    let wt = clone::new_clone_with(&repo, backend.as_ref(), &tasks, &branch, &options)?;
+    println!("{}", wt.display());
+    Ok(())
+}
+
+fn cmd_fork(args: &[String]) -> Res<()> {
+    let mut positional: Vec<String> = Vec::new();
     let mut name: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
@@ -171,18 +209,22 @@ fn cmd_new(args: &[String]) -> Res<()> {
         match flag {
             "--name" => name = Some(take_value(args, &mut index, flag)?.to_string()),
             _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
-            _ if branch.is_none() => branch = Some(arg.clone()),
-            _ => return fail(format!("unexpected argument `{arg}`")),
+            _ => positional.push(arg.clone()),
         }
         index += 1;
     }
-    let Some(branch) = branch else {
-        return fail("usage: supertree new <branch> [--name <name>]");
-    };
+    if positional.len() != 2 {
+        return fail("usage: supertree fork <source> <branch> [--name <name>]");
+    }
     let repo = Repo::discover()?;
     let backend = platform::backend();
-    let tasks = ProcessTasks;
-    let wt = clone::new_clone(&repo, backend.as_ref(), &tasks, &branch, name.as_deref())?;
+    let wt = clone::fork_clone(
+        &repo,
+        backend.as_ref(),
+        &positional[0],
+        &positional[1],
+        name.as_deref(),
+    )?;
     println!("{}", wt.display());
     Ok(())
 }
@@ -207,6 +249,52 @@ fn cmd_rm(args: &[String]) -> Res<()> {
     let backend = platform::backend();
     let tasks = ProcessTasks;
     trash::remove(&repo, backend.as_ref(), &tasks, &name, force, delete_branch)
+}
+
+fn cmd_trash(args: &[String]) -> Res<()> {
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    match args.first().map(String::as_str) {
+        None => {
+            if args.len() > 1 {
+                return fail("usage: supertree trash [empty]");
+            }
+            let items = trash::list(&repo)?;
+            println!("{:<24}  {:<16}  PATH", "ID", "NAME");
+            for item in items {
+                let path = repo.clone_root.join(&item.entry.name).join(&repo.repo_name);
+                println!(
+                    "{:<24}  {:<16}  {}",
+                    item.id,
+                    item.entry.name,
+                    path.display()
+                );
+            }
+            Ok(())
+        }
+        Some("empty") => {
+            if args.len() > 1 {
+                return fail("usage: supertree trash empty");
+            }
+            let count = trash::empty(&repo, backend.as_ref())?;
+            println!("supertree: purged {count} trash entries");
+            Ok(())
+        }
+        Some(other) => fail(format!(
+            "unknown trash subcommand `{other}`; usage: supertree trash [empty]"
+        )),
+    }
+}
+
+fn cmd_restore(args: &[String]) -> Res<()> {
+    if args.len() != 1 || args[0].starts_with('-') {
+        return fail("usage: supertree restore <name|id>");
+    }
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    let path = trash::restore(&repo, backend.as_ref(), &args[0])?;
+    println!("{}", path.display());
+    Ok(())
 }
 
 fn cmd_mount(args: &[String]) -> Res<()> {
@@ -244,6 +332,10 @@ fn parse_build_options(args: &[String]) -> Res<BuildOptions> {
             "--warm" => {
                 let value = take_value(args, &mut index, flag)?.to_string();
                 opts.warm_steps.get_or_insert_with(Vec::new).push(value);
+            }
+            "--copy" => {
+                let value = take_value(args, &mut index, flag)?.to_string();
+                opts.copy_paths.get_or_insert_with(Vec::new).push(value);
             }
             _ => return fail(format!("unknown option `{arg}`")),
         }
