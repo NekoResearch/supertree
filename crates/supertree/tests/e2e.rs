@@ -35,10 +35,39 @@ fn detach_all(root: &Path) {
     let mut mounts = Vec::new();
     collect_mounts(root, &mut mounts);
     for mount in mounts {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-force", "-quiet"])
-            .arg(&mount)
-            .status();
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force", "-quiet"])
+                .arg(&mount)
+                .status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("umount").arg("-l").arg(&mount).status();
+        }
+    }
+}
+
+fn detach_clone_for_test(clone_root: &Path, clone_mount: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = clone_root;
+        Command::new("hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(clone_mount)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = clone_mount;
+        Command::new("umount")
+            .arg(clone_root)
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     }
 }
 
@@ -245,14 +274,7 @@ fn worktree_lifecycle() {
     let pre = supertree_ok(&repo, &["new", "pre"]);
     let pre_path = PathBuf::from(&pre);
     let pre_mount = clone_root.join("pre");
-    assert!(
-        Command::new("hdiutil")
-            .args(["detach", "-quiet"])
-            .arg(&pre_mount)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(detach_clone_for_test(&clone_root, &pre_mount));
     let detached = supertree_ok(&repo, &["ls"]);
     assert!(detached.contains("detached"));
     assert!(supertree(&repo, &["mount", "pre"]).status.success());
@@ -274,7 +296,10 @@ fn worktree_lifecycle() {
         "2"
     );
     assert!(!state.join("golden/gen-1").exists());
+    #[cfg(target_os = "macos")]
     assert!(state.join("golden/gen-2/image.sparseimage").is_file());
+    #[cfg(target_os = "linux")]
+    assert!(clone_root.join(".supertree-golden/gen-2").is_dir());
 
     let post = supertree_ok(&repo, &["new", "post"]);
     let post_path = PathBuf::from(&post);
@@ -305,7 +330,12 @@ fn worktree_lifecycle() {
             .success()
     );
     assert!(wait_until(Duration::from_secs(10), || trash_empty(&repo)));
-    assert!(supertree(&repo, &["deinit"]).status.success());
+    let deinit = supertree(&repo, &["deinit"]);
+    assert!(
+        deinit.status.success(),
+        "deinit failed: {}",
+        String::from_utf8_lossy(&deinit.stderr)
+    );
     assert!(!state.exists());
     assert!(!clone_root.exists());
     let remaining = git_ok(&repo, &["worktree", "list", "--porcelain"]);

@@ -236,6 +236,33 @@ pub fn drop_registration_for(common_dir: &Path, wt: &Path) -> Res<()> {
     Ok(())
 }
 
+pub fn drop_registrations_under(common_dir: &Path, roots: &[&Path]) -> Res<()> {
+    assert!(common_dir.is_absolute());
+    assert!(!roots.is_empty());
+    for root in roots {
+        assert!(root.is_absolute());
+    }
+    let dir = common_dir.join("worktrees");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return fail(format!("read {}: {e}", dir.display())),
+    };
+    for entry in entries.flatten() {
+        let admin = entry.path();
+        if !admin.is_dir() {
+            continue;
+        }
+        let Some(gitfile) = admin_gitdir(&admin) else {
+            continue;
+        };
+        if roots.iter().any(|root| gitfile.starts_with(root)) {
+            fs::remove_dir_all(&admin).map_err(|e| format!("remove {}: {e}", admin.display()))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn golden_admin_from_gitfile(wt: &Path) -> Res<PathBuf> {
     assert!(wt.is_absolute());
     let path = wt.join(".git");

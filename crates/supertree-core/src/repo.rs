@@ -93,14 +93,6 @@ impl Repo {
             .join(format!("gen-{generation}"))
     }
 
-    pub fn golden_image(&self, generation: u32) -> PathBuf {
-        self.golden_gen_dir(generation).join("image.sparseimage")
-    }
-
-    pub fn golden_mount(&self) -> PathBuf {
-        self.state_dir.join("golden").join("mnt")
-    }
-
     pub fn current_path(&self) -> PathBuf {
         self.state_dir.join("current")
     }
@@ -123,6 +115,11 @@ impl Repo {
 
     pub fn pool_dir(&self) -> PathBuf {
         self.state_dir.join("pool")
+    }
+
+    pub fn pool_slot_dir(&self, slot: u32) -> PathBuf {
+        assert!(slot >= 1);
+        self.pool_dir().join(format!("slot-{slot}"))
     }
 
     pub fn pool_lock_path(&self) -> PathBuf {

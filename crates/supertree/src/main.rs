@@ -1,26 +1,66 @@
-#[cfg(not(target_os = "macos"))]
-compile_error!("supertree 0.1 supports macOS only");
+mod platform;
 
-mod clone;
-mod git;
-mod golden;
-mod image;
-mod lock;
-mod model;
-mod pool;
-mod repo;
-mod trash;
-mod util;
-
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
-use crate::golden::BuildOptions;
-use crate::repo::Repo;
-use crate::util::{Res, fail};
+use supertree_core::clone;
+use supertree_core::golden;
+use supertree_core::golden::BuildOptions;
+use supertree_core::pool;
+use supertree_core::repo::Repo;
+use supertree_core::task::Tasks;
+use supertree_core::trash;
+use supertree_core::util::{Res, fail};
+
+struct ProcessTasks;
+
+impl Tasks for ProcessTasks {
+    fn refill(&self, repo: &Repo) {
+        spawn_child(repo, &[OsString::from("__refill")], "refill.log");
+    }
+
+    fn reap(&self, repo: &Repo, trash_entry: &Path) {
+        let args = [OsString::from("__reap"), trash_entry.as_os_str().to_owned()];
+        spawn_child(repo, &args, "reap.log");
+    }
+}
+
+fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
+    assert!(!args.is_empty());
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let logs = repo.logs_dir();
+    let _ = fs::create_dir_all(&logs);
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join(log_name));
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .current_dir(&repo.main_root)
+        .stdin(Stdio::null())
+        .process_group(0);
+    match log {
+        Ok(file) => {
+            let stderr = file.try_clone().ok();
+            command.stdout(Stdio::from(file));
+            command.stderr(stderr.map_or(Stdio::null(), Stdio::from));
+        }
+        Err(_) => {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let _ = command.spawn();
+}
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.1.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.2.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]...\n");
@@ -68,7 +108,8 @@ fn dispatch(args: &[String]) -> Res<()> {
         "ls" | "list" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
-            let infos = clone::list(&repo)?;
+            let backend = platform::backend();
+            let infos = clone::list(&repo, backend.as_ref())?;
             clone::print_list(&infos);
             Ok(())
         }
@@ -77,25 +118,30 @@ fn dispatch(args: &[String]) -> Res<()> {
         "gc" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
-            let count = trash::gc(&repo)?;
+            let backend = platform::backend();
+            let count = trash::gc(&repo, backend.as_ref())?;
             println!("supertree: reaped {count} trash entries");
             Ok(())
         }
         "deinit" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
-            golden::deinit(&repo)
+            let backend = platform::backend();
+            golden::deinit(&repo, backend.as_ref())
         }
         "__refill" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
-            pool::refill_try(&repo)
+            let backend = platform::backend();
+            pool::refill_background(&repo, backend.as_ref())
         }
         "__reap" => {
             if rest.len() != 1 {
                 return fail("usage: supertree __reap <trash-entry>");
             }
-            trash::reap_entry(Path::new(&rest[0]))
+            let repo = Repo::discover()?;
+            let backend = platform::backend();
+            trash::reap_background(&repo, backend.as_ref(), Path::new(&rest[0]))
         }
         other => fail(format!("unknown command `{other}`; run `supertree help`")),
     }
@@ -104,13 +150,15 @@ fn dispatch(args: &[String]) -> Res<()> {
 fn cmd_init(args: &[String]) -> Res<()> {
     let opts = parse_build_options(args)?;
     let repo = Repo::discover()?;
-    golden::init(&repo, opts).map(|_| ())
+    let backend = platform::backend();
+    golden::init(&repo, backend.as_ref(), opts).map(|_| ())
 }
 
 fn cmd_refresh(args: &[String]) -> Res<()> {
     let opts = parse_build_options(args)?;
     let repo = Repo::discover()?;
-    golden::refresh(&repo, opts).map(|_| ())
+    let backend = platform::backend();
+    golden::refresh(&repo, backend.as_ref(), opts).map(|_| ())
 }
 
 fn cmd_new(args: &[String]) -> Res<()> {
@@ -132,7 +180,9 @@ fn cmd_new(args: &[String]) -> Res<()> {
         return fail("usage: supertree new <branch> [--name <name>]");
     };
     let repo = Repo::discover()?;
-    let wt = clone::new_clone(&repo, &branch, name.as_deref())?;
+    let backend = platform::backend();
+    let tasks = ProcessTasks;
+    let wt = clone::new_clone(&repo, backend.as_ref(), &tasks, &branch, name.as_deref())?;
     println!("{}", wt.display());
     Ok(())
 }
@@ -154,7 +204,9 @@ fn cmd_rm(args: &[String]) -> Res<()> {
         return fail("usage: supertree rm <name> [--force] [--delete-branch]");
     };
     let repo = Repo::discover()?;
-    trash::remove(&repo, &name, force, delete_branch)
+    let backend = platform::backend();
+    let tasks = ProcessTasks;
+    trash::remove(&repo, backend.as_ref(), &tasks, &name, force, delete_branch)
 }
 
 fn cmd_mount(args: &[String]) -> Res<()> {
@@ -169,7 +221,8 @@ fn cmd_mount(args: &[String]) -> Res<()> {
         name = Some(arg.clone());
     }
     let repo = Repo::discover()?;
-    clone::mount(&repo, name.as_deref())
+    let backend = platform::backend();
+    clone::mount(&repo, backend.as_ref(), name.as_deref())
 }
 
 fn parse_build_options(args: &[String]) -> Res<BuildOptions> {

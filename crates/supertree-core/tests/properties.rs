@@ -1,0 +1,917 @@
+use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use supertree_core::backend::Backend;
+use supertree_core::clone;
+use supertree_core::git;
+use supertree_core::golden;
+use supertree_core::golden::BuildOptions;
+use supertree_core::lock::FileLock;
+use supertree_core::model::{
+    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, validate_pool_depth, validate_warm_steps,
+};
+use supertree_core::pool;
+use supertree_core::repo::{Repo, sanitize_name, validate_name};
+use supertree_core::task::Tasks;
+use supertree_core::trash;
+use supertree_core::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write};
+
+const WARM: &str = "mkdir -p node_modules && echo installed > node_modules/x.js";
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        assert!(bound > 0);
+        self.next() % bound
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        assert!(!items.is_empty());
+        let index = self.below(items.len() as u64) as usize;
+        &items[index]
+    }
+}
+
+struct TempRoot {
+    path: PathBuf,
+}
+
+impl TempRoot {
+    fn new(label: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "supertree-prop-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        Self { path }
+    }
+
+    fn at(&self, parts: &[&str]) -> PathBuf {
+        let mut path = self.path.clone();
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn make_repo(path: &Path) {
+    fs::create_dir_all(path.join("src")).unwrap();
+    fs::write(path.join(".gitignore"), "node_modules/\n").unwrap();
+    fs::write(path.join("src/a.txt"), "v1\n").unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    assert!(git_in(path, &["config", "user.email", "prop@example.com"]).is_empty());
+    assert!(git_in(path, &["config", "user.name", "Prop"]).is_empty());
+    assert!(git_in(path, &["add", "-A"]).is_empty());
+    assert!(git_in(path, &["commit", "-qm", "c1"]).is_empty());
+}
+
+fn copy_tree(source: &Path, target: &Path) -> Res<()> {
+    assert!(source.is_dir());
+    fs::create_dir_all(target).map_err(|e| format!("create {}: {e}", target.display()))?;
+    let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
+    let mut visited = 0u32;
+    while let Some((from, to)) = stack.pop() {
+        visited += 1;
+        if visited > 10_000 {
+            return fail("sim copy exceeded directory bound");
+        }
+        let entries = fs::read_dir(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("entry in {}: {e}", from.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("type {}: {e}", entry.path().display()))?;
+            let destination = to.join(entry.file_name());
+            if kind.is_dir() {
+                fs::create_dir_all(&destination)
+                    .map_err(|e| format!("create {}: {e}", destination.display()))?;
+                stack.push((entry.path(), destination));
+            } else if kind.is_file() {
+                fs::copy(entry.path(), &destination).map_err(|e| {
+                    format!(
+                        "copy {} -> {}: {e}",
+                        entry.path().display(),
+                        destination.display()
+                    )
+                })?;
+            } else if kind.is_symlink() {
+                let target = fs::read_link(entry.path())
+                    .map_err(|e| format!("readlink {}: {e}", entry.path().display()))?;
+                symlink(target, &destination)
+                    .map_err(|e| format!("symlink {}: {e}", destination.display()))?;
+            } else {
+                return fail(format!(
+                    "unsupported file type in sim tree: {}",
+                    entry.path().display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct SimBackend {
+    fail_pool_claim: Cell<bool>,
+    fail_relocate_calls: Cell<u32>,
+    fail_activate: Cell<bool>,
+    fail_golden_begin: Cell<bool>,
+    volume_mounted: Cell<bool>,
+}
+
+impl SimBackend {
+    fn new() -> Self {
+        Self {
+            fail_pool_claim: Cell::new(false),
+            fail_relocate_calls: Cell::new(0),
+            fail_activate: Cell::new(false),
+            fail_golden_begin: Cell::new(false),
+            volume_mounted: Cell::new(true),
+        }
+    }
+}
+
+impl SimBackend {
+    fn golden_dir(repo: &Repo, generation: u32) -> PathBuf {
+        assert!(generation >= 1);
+        repo.clone_root
+            .join(".sim-golden")
+            .join(format!("gen-{generation}"))
+    }
+}
+
+fn remove_dir_if_exists(path: &Path) -> Res<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => fail(format!("remove {}: {e}", path.display())),
+    }
+}
+
+impl Backend for SimBackend {
+    fn name(&self) -> &'static str {
+        "sim"
+    }
+
+    fn prepare_volume(&self, repo: &Repo, _config: &Config) -> Res<()> {
+        fs::create_dir_all(&repo.clone_root)
+            .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+        self.volume_mounted.set(true);
+        Ok(())
+    }
+
+    fn ensure_volume(&self, repo: &Repo) -> Res<()> {
+        fs::create_dir_all(&repo.clone_root)
+            .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+        self.volume_mounted.set(true);
+        Ok(())
+    }
+
+    fn volume_available(&self, _repo: &Repo) -> bool {
+        self.volume_mounted.get()
+    }
+
+    fn teardown_volume(&self, _repo: &Repo) -> Res<()> {
+        self.volume_mounted.set(false);
+        Ok(())
+    }
+
+    fn golden_begin(&self, repo: &Repo, _config: &Config, generation: u32) -> Res<PathBuf> {
+        if self.fail_golden_begin.replace(false) {
+            return fail("simulated golden begin failure");
+        }
+        let parent = repo.clone_root.join(".sim-golden");
+        fs::create_dir_all(&parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        let path = Self::golden_dir(repo, generation);
+        remove_dir_if_exists(&path)?;
+        fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
+        Ok(())
+    }
+
+    fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
+        remove_dir_if_exists(&Self::golden_dir(repo, generation))
+    }
+
+    fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()> {
+        remove_dir_if_exists(&Self::golden_dir(repo, generation))
+    }
+
+    fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
+        remove_dir_if_exists(&repo.clone_root.join(".sim-golden"))
+    }
+
+    fn clone_create_cold(
+        &self,
+        repo: &Repo,
+        golden_generation: u32,
+        _name: &str,
+        target_mount: &Path,
+    ) -> Res<()> {
+        copy_tree(&Self::golden_dir(repo, golden_generation), target_mount)
+    }
+
+    fn clone_activate(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> Res<()> {
+        if self.fail_activate.replace(false) {
+            return fail("simulated activate failure");
+        }
+        if !target_mount.is_dir() {
+            return fail(format!(
+                "sim clone mount missing: {}",
+                target_mount.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn clone_mount(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> Res<()> {
+        if !target_mount.is_dir() {
+            return fail(format!(
+                "sim clone mount missing: {}",
+                target_mount.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn clone_attached(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> bool {
+        self.volume_mounted.get() && target_mount.is_dir()
+    }
+
+    fn clone_abort(&self, _repo: &Repo, _name: &str, target_mount: &Path, _force: bool) -> Res<()> {
+        remove_dir_if_exists(target_mount)
+    }
+
+    fn clone_relocate(&self, _repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
+        let failures = self.fail_relocate_calls.get();
+        if failures > 0 {
+            self.fail_relocate_calls.set(failures - 1);
+            return fail("simulated relocate failure");
+        }
+        fs::rename(from_mount, to_mount).map_err(|e| {
+            format!(
+                "move {} to {}: {e}",
+                from_mount.display(),
+                to_mount.display()
+            )
+        })
+    }
+
+    fn trash_delete(&self, _repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
+        remove_dir_if_exists(hidden_mount)
+    }
+
+    fn pool_create(
+        &self,
+        repo: &Repo,
+        golden: &GoldenMeta,
+        _slot: u32,
+        slot_mount: &Path,
+    ) -> Res<()> {
+        copy_tree(&Self::golden_dir(repo, golden.generation), slot_mount)
+    }
+
+    fn pool_slot_live(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> bool {
+        slot_mount.is_dir()
+    }
+
+    fn pool_claim(&self, repo: &Repo, slot: u32, _name: &str, target_mount: &Path) -> Res<bool> {
+        if self.fail_pool_claim.replace(false) {
+            return Ok(false);
+        }
+        let source = repo.clone_root.join(format!(".supertree-pool-{slot}"));
+        match fs::rename(&source, target_mount) {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn pool_cleanup(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
+        remove_dir_if_exists(slot_mount)
+    }
+
+    fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
+        let entries = match fs::read_dir(&repo.clone_root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return fail(format!("read {}: {e}", repo.clone_root.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("entry: {e}"))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".supertree-pool-") {
+                remove_dir_if_exists(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct SimTasks;
+
+impl Tasks for SimTasks {
+    fn refill(&self, repo: &Repo) {
+        pool::refill_try(repo, &SimBackend::new()).unwrap();
+    }
+
+    fn reap(&self, repo: &Repo, trash_entry: &Path) {
+        trash::reap_entry(repo, &SimBackend::new(), trash_entry).unwrap();
+    }
+}
+
+fn init_repo(root: &TempRoot) -> Repo {
+    let path = root.at(&["demo"]);
+    make_repo(&path);
+    Repo::discover_in(&path).unwrap()
+}
+
+fn init_sim(repo: &Repo, pool_depth: u32) {
+    let output = golden::init(
+        repo,
+        &SimBackend::new(),
+        BuildOptions {
+            base: None,
+            image_size: None,
+            pool_depth: Some(pool_depth),
+            warm_steps: Some(vec![WARM.to_string()]),
+        },
+    )
+    .unwrap();
+    assert_eq!(output.generation, 1);
+}
+
+fn assert_clean_worktree(repo: &Repo, name: &str) {
+    let wt = repo.clone_worktree(name);
+    assert!(wt.is_dir(), "worktree missing for {name}");
+    assert_eq!(
+        git::status_porcelain(&wt).unwrap(),
+        "",
+        "dirty clone {name}"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+}
+
+fn assert_admin_matches(repo: &Repo, name: &str) {
+    let wt = repo.clone_worktree(name);
+    let admin = repo.admin_dir(&repo.admin_name(name));
+    assert!(admin.is_dir(), "admin missing for {name}");
+    assert_eq!(
+        git::admin_gitdir(&admin).unwrap(),
+        wt.join(".git"),
+        "admin gitdir mismatch for {name}"
+    );
+    assert!(admin.join("locked").is_file());
+}
+
+fn assert_invariants(repo: &Repo, backend: &SimBackend) {
+    let generation = repo.current_generation().unwrap();
+    let golden = GoldenMeta::load(&repo.golden_gen_dir(generation).join("meta")).unwrap();
+    let config = Config::load(&repo.config_path()).unwrap();
+    let infos = clone::list(repo, backend).unwrap();
+    let mut names: Vec<String> = infos.iter().map(|info| info.meta.name.clone()).collect();
+    names.sort();
+    let mut dedup = names.clone();
+    dedup.dedup();
+    assert_eq!(names, dedup, "duplicate clone names");
+    for info in &infos {
+        let name = &info.meta.name;
+        assert!(info.mounted, "sim clone should be attached: {name}");
+        assert_clean_worktree(repo, name);
+        assert_admin_matches(repo, name);
+        let head = git::head_commit(&repo.clone_worktree(name)).unwrap();
+        let branch = git::run(
+            &repo.main_root,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}", info.meta.branch),
+            ],
+        )
+        .unwrap();
+        assert_eq!(branch.trim(), head);
+        assert!(info.meta.generation <= generation);
+    }
+    for slot in 1..=config.pool_depth {
+        let slot_dir = repo.pool_slot_dir(slot);
+        let mount = repo.clone_root.join(format!(".supertree-pool-{slot}"));
+        assert!(
+            !slot_dir.join("claiming").exists(),
+            "claiming marker left in slot {slot}"
+        );
+        let meta_path = slot_dir.join("meta");
+        assert!(meta_path.is_file(), "pool slot {slot} missing meta");
+        let meta = PoolMeta::load(&meta_path).unwrap();
+        assert_eq!(meta.generation, golden.generation);
+        assert_eq!(meta.commit, golden.commit);
+        assert!(backend.pool_slot_live(repo, slot, &mount));
+    }
+    let trash_root = repo.trash_dir();
+    if let Ok(mut entries) = fs::read_dir(&trash_root) {
+        assert!(
+            entries.next().is_none(),
+            "trash entries left after synchronous reap"
+        );
+    }
+    if let Ok(entries) = fs::read_dir(&repo.clone_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.starts_with(".supertree-trash-"));
+            if name.starts_with(".supertree-pool-") {
+                let slot: u32 = name
+                    .trim_start_matches(".supertree-pool-")
+                    .parse()
+                    .unwrap_or(0);
+                assert!(slot >= 1 && slot <= config.pool_depth);
+            }
+        }
+    }
+}
+
+#[test]
+fn config_and_meta_roundtrip_property() {
+    let root = TempRoot::new("roundtrip");
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for iteration in 0..80u32 {
+        let base_values = [
+            "main",
+            "origin/main",
+            "refs/heads/topic",
+            "a=b",
+            "0123456789",
+        ];
+        let base = rng.pick(&base_values).to_string();
+        let size_values = ["300G", "2g", "64M", "1T", "100K", "9000"];
+        let image_size = rng.pick(&size_values).to_string();
+        let pool_depth = (rng.below(16) + 1) as u32;
+        let warm_count = rng.below(6) as usize;
+        let mut warm_steps = Vec::new();
+        for index in 0..warm_count {
+            let inner = rng.pick(&["echo hi", "a=b", "make -j8", "x"]);
+            warm_steps.push(format!("{inner} # {index}"));
+        }
+        let config = Config {
+            base,
+            image_size,
+            pool_depth,
+            warm_steps,
+        };
+        let config_path = root.at(&[&format!("config-{iteration}")]);
+        config.save(&config_path).unwrap();
+        let loaded = Config::load(&config_path).unwrap();
+        assert_eq!(loaded.base, config.base);
+        assert_eq!(loaded.image_size, config.image_size);
+        assert_eq!(loaded.pool_depth, config.pool_depth);
+        assert_eq!(loaded.warm_steps, config.warm_steps);
+
+        let generation = (rng.below(1000) + 1) as u32;
+        let commit = format!("{:040x}", rng.next());
+        let golden = GoldenMeta {
+            generation,
+            commit: commit.clone(),
+            base: config.base.clone(),
+            created_at: rng.next(),
+        };
+        let golden_path = root.at(&[&format!("golden-{iteration}")]);
+        golden.save(&golden_path).unwrap();
+        let golden_loaded = GoldenMeta::load(&golden_path).unwrap();
+        assert_eq!(golden_loaded.generation, golden.generation);
+        assert_eq!(golden_loaded.commit, golden.commit);
+        assert_eq!(golden_loaded.base, golden.base);
+        assert_eq!(golden_loaded.created_at, golden.created_at);
+
+        let pool_meta = PoolMeta {
+            generation,
+            commit: commit.clone(),
+        };
+        let pool_path = root.at(&[&format!("pool-{iteration}")]);
+        pool_meta.save(&pool_path).unwrap();
+        let loaded_pool = PoolMeta::load(&pool_path).unwrap();
+        assert_eq!(loaded_pool.generation, generation);
+        assert_eq!(loaded_pool.commit, commit);
+
+        let clone_meta = CloneMeta {
+            name: format!("clone-{iteration}"),
+            branch: format!("feature/{iteration}"),
+            mount: format!("/tmp/mount with space/{iteration}"),
+            path: format!("/tmp/path=value/{iteration}"),
+            commit: commit.clone(),
+            generation,
+            created_at: rng.next(),
+        };
+        let clone_path = root.at(&[&format!("clone-{iteration}")]);
+        clone_meta.save(&clone_path).unwrap();
+        let loaded_clone = CloneMeta::load(&clone_path).unwrap();
+        assert_eq!(loaded_clone.name, clone_meta.name);
+        assert_eq!(loaded_clone.branch, clone_meta.branch);
+        assert_eq!(loaded_clone.mount, clone_meta.mount);
+        assert_eq!(loaded_clone.path, clone_meta.path);
+        assert_eq!(loaded_clone.commit, clone_meta.commit);
+        assert_eq!(loaded_clone.generation, generation);
+        assert_eq!(loaded_clone.created_at, clone_meta.created_at);
+
+        let trash = TrashEntry {
+            mount: format!("/tmp/hidden-{iteration}"),
+            name: format!("name-{iteration}"),
+            force: rng.below(2) == 0,
+        };
+        let trash_path = root.at(&[&format!("trash-{iteration}")]);
+        trash.save(&trash_path).unwrap();
+        let loaded_trash = TrashEntry::load(&trash_path).unwrap();
+        assert_eq!(loaded_trash.mount, trash.mount);
+        assert_eq!(loaded_trash.name, trash.name);
+        assert_eq!(loaded_trash.force, trash.force);
+    }
+}
+
+#[test]
+fn kv_rejects_unsafe_values_and_roundtrips() {
+    let root = TempRoot::new("kv");
+    let path = root.at(&["kv"]);
+    let mut rng = Rng(0x1234_5678_9abc_def0);
+    for iteration in 0..60u32 {
+        let value = format!("value={} with spaces {}", rng.next(), iteration);
+        let other = format!("second-{}", iteration);
+        kv_write(&path, &[("alpha", value.clone()), ("beta", other.clone())]).unwrap();
+        let pairs = kv_read(&path).unwrap();
+        assert_eq!(kv_one(&pairs, "alpha").unwrap(), value);
+        assert_eq!(kv_one(&pairs, "beta").unwrap(), other);
+        assert!(kv_u32(&pairs, "beta").is_err());
+        assert!(kv_u64(&pairs, "alpha").is_err());
+    }
+    assert!(kv_write(&path, &[("key", "bad\nvalue".to_string())]).is_err());
+    assert!(kv_write(&path, &[("key", "bad\rvalue".to_string())]).is_err());
+    let too_long = "x".repeat(4097);
+    assert!(kv_write(&path, &[("key", too_long)]).is_err());
+    assert!(kv_write(&path, &[("key", String::new())]).is_err());
+    assert!(validate_pool_depth(0).is_err());
+    assert!(validate_pool_depth(17).is_err());
+    assert!(validate_pool_depth(1).is_ok());
+    let mut too_many = vec!["echo x".to_string(); 65];
+    assert!(validate_warm_steps(&too_many).is_err());
+    too_many.clear();
+    assert!(validate_warm_steps(&too_many).is_ok());
+}
+
+#[test]
+fn name_sanitize_and_validate_property() {
+    let mut rng = Rng(0x0bad_c0de_dead_beef);
+    let alphabet: Vec<char> = "abcXYZ019/._-@# \t:é中".chars().collect();
+    for _ in 0..200u32 {
+        let length = rng.below(90) as usize;
+        let mut input = String::new();
+        for _ in 0..length {
+            input.push(*rng.pick(&alphabet));
+        }
+        if input.is_empty() {
+            continue;
+        }
+        let sanitized = sanitize_name(&input);
+        assert_eq!(sanitize_name(&sanitized), sanitized);
+        assert!(sanitized.len() <= input.len());
+        assert!(
+            sanitized
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
+        );
+        assert_eq!(validate_name(&sanitized).is_ok(), {
+            !sanitized.is_empty() && sanitized.len() <= 64 && !sanitized.starts_with('.')
+        });
+    }
+    assert!(validate_name(".hidden").is_err());
+    assert!(validate_name("a/b").is_err());
+    assert!(validate_name(&"a".repeat(65)).is_err());
+    assert!(validate_name("a").is_ok());
+}
+
+#[test]
+fn stateful_operations_preserve_invariants() {
+    let root = TempRoot::new("stateful");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 2);
+    assert_invariants(&repo, &backend);
+    for seed in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888u64] {
+        let mut rng = Rng(seed);
+        let initial = clone::list(&repo, &backend).unwrap();
+        assert!(initial.is_empty());
+        let mut active: Vec<String> = Vec::new();
+        let mut counter = 0u32;
+        for step in 0..14u32 {
+            let roll = rng.below(100);
+            if roll < 38 {
+                counter += 1;
+                let branch = format!("feature/t{seed:x}-{counter}");
+                let name = format!("clone{seed:x}-{counter}");
+                let result = clone::new_clone(&repo, &backend, &tasks, &branch, Some(&name));
+                assert!(result.is_ok(), "step {step} new failed: {result:?}");
+                active.push(name);
+            } else if roll < 66 {
+                if !active.is_empty() {
+                    let index = rng.below(active.len() as u64) as usize;
+                    let name = active.remove(index);
+                    let delete_branch = rng.below(2) == 0;
+                    let result =
+                        trash::remove(&repo, &backend, &tasks, &name, false, delete_branch);
+                    assert!(result.is_ok(), "step {step} rm {name} failed: {result:?}");
+                }
+            } else if roll < 76 {
+                if let Some(name) = active.first().cloned() {
+                    let wt = repo.clone_worktree(&name);
+                    let original = fs::read_to_string(wt.join("src/a.txt")).unwrap();
+                    fs::write(wt.join("src/a.txt"), "dirty\n").unwrap();
+                    let before = clone::list(&repo, &backend).unwrap().len();
+                    let result = trash::remove(&repo, &backend, &tasks, &name, false, false);
+                    assert!(result.is_err());
+                    assert_eq!(clone::list(&repo, &backend).unwrap().len(), before);
+                    assert_admin_matches(&repo, &name);
+                    assert!(repo.clone_dir(&name).join("meta").is_file());
+                    fs::write(wt.join("src/a.txt"), original).unwrap();
+                }
+            } else if roll < 88 {
+                let content = format!("v{}\n", step + 2);
+                fs::write(repo.main_root.join("src/a.txt"), content).unwrap();
+                assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+                assert!(git::run(&repo.main_root, &["commit", "-qm", "prop move"]).is_ok());
+                golden::refresh(&repo, &backend, BuildOptions::default()).unwrap();
+            } else {
+                pool::refill_try(&repo, &backend).unwrap();
+                let _ = trash::gc(&repo, &backend).unwrap();
+            }
+            assert_invariants(&repo, &backend);
+            let listed: Vec<String> = clone::list(&repo, &backend)
+                .unwrap()
+                .into_iter()
+                .map(|info| info.meta.name)
+                .collect();
+            for name in &active {
+                assert!(
+                    listed.contains(name),
+                    "active clone {name} missing after step {step}"
+                );
+            }
+        }
+        while let Some(name) = active.pop() {
+            trash::remove(&repo, &backend, &tasks, &name, false, false).unwrap();
+        }
+        assert_invariants(&repo, &backend);
+    }
+    golden::deinit(&repo, &backend).unwrap();
+    assert!(!repo.state_dir.exists());
+    assert!(!repo.clone_root.exists());
+    let worktrees = git::run(&repo.main_root, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(worktrees.matches("worktree ").count(), 1);
+}
+
+#[test]
+fn pool_claim_failure_falls_back_and_leaves_no_stray() {
+    let root = TempRoot::new("claimfail");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    assert_invariants(&repo, &backend);
+    backend.fail_pool_claim.set(true);
+    let wt = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    assert!(wt.is_dir());
+    assert_invariants(&repo, &backend);
+    let meta = CloneMeta::load(&repo.clone_dir("b1").join("meta")).unwrap();
+    assert_eq!(meta.branch, "b1");
+    trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap();
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn trash_relocate_failure_keeps_clone_intact() {
+    let root = TempRoot::new("relocatefail");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    backend.fail_relocate_calls.set(1);
+    let error = trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap_err();
+    assert!(error.contains("relocate"));
+    assert!(repo.clone_dir("b1").join("meta").is_file());
+    assert!(repo.clone_mount("b1").is_dir());
+    assert_admin_matches(&repo, "b1");
+    assert_eq!(clone::list(&repo, &backend).unwrap().len(), 1);
+    let trash_root = repo.trash_dir();
+    if let Ok(mut entries) = fs::read_dir(&trash_root) {
+        assert!(entries.next().is_none(), "failed rm left a trash entry");
+    }
+    assert_invariants(&repo, &backend);
+    trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap();
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn activate_failure_rolls_back_new_completely() {
+    let root = TempRoot::new("activatefail");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    backend.fail_pool_claim.set(true);
+    backend.fail_activate.set(true);
+    let error = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap_err();
+    assert!(error.contains("activate"));
+    assert!(clone::list(&repo, &backend).unwrap().is_empty());
+    assert!(!repo.clone_dir("b1").exists());
+    assert!(!repo.clone_mount("b1").exists());
+    assert!(!repo.admin_dir(&repo.admin_name("b1")).exists());
+    assert!(
+        git::run(
+            &repo.main_root,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/b1"]
+        )
+        .is_err()
+    );
+    let wt = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    assert!(wt.is_dir());
+    clone::new_clone(&repo, &backend, &tasks, "b2", None).unwrap();
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn failed_init_rolls_back_and_allows_retry() {
+    let root = TempRoot::new("initfail");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let error = golden::init(
+        &repo,
+        &backend,
+        BuildOptions {
+            warm_steps: Some(vec!["echo boom >&2; exit 7".to_string()]),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("warm step failed"));
+    assert!(!repo.state_dir.exists());
+    assert!(!repo.clone_root.exists());
+    assert!(!repo.current_path().exists());
+    let worktrees = git::run(&repo.main_root, &["worktree", "list", "--porcelain"]).unwrap();
+    assert_eq!(worktrees.matches("worktree ").count(), 1);
+    golden::init(
+        &repo,
+        &backend,
+        BuildOptions {
+            pool_depth: Some(1),
+            warm_steps: Some(vec![WARM.to_string()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(repo.current_generation().unwrap(), 1);
+    assert_invariants(&repo, &backend);
+}
+
+#[test]
+fn failed_refresh_keeps_old_generation_and_clones() {
+    let root = TempRoot::new("refreshfail");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    clone::new_clone(&repo, &backend, &tasks, "keepme", None).unwrap();
+    let old_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta"))
+        .unwrap()
+        .commit;
+    fs::write(repo.main_root.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "c2"]).is_ok());
+    backend.fail_golden_begin.set(true);
+    assert!(golden::refresh(&repo, &backend, BuildOptions::default()).is_err());
+    assert_eq!(repo.current_generation().unwrap(), 1);
+    let golden = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta")).unwrap();
+    assert_eq!(golden.commit, old_commit);
+    assert_invariants(&repo, &backend);
+    let wt = repo.clone_worktree("keepme");
+    assert_eq!(git::status_porcelain(&wt).unwrap(), "");
+    let refreshed = golden::refresh(&repo, &backend, BuildOptions::default()).unwrap();
+    assert_eq!(refreshed.generation, 2);
+    assert_eq!(repo.current_generation().unwrap(), 2);
+    assert_invariants(&repo, &backend);
+}
+
+struct NoopTasks;
+
+impl Tasks for NoopTasks {
+    fn refill(&self, _repo: &Repo) {}
+
+    fn reap(&self, _repo: &Repo, _trash_entry: &Path) {}
+}
+
+#[test]
+fn background_tasks_respect_locks_and_deletion() {
+    let root = TempRoot::new("background");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    init_sim(&repo, 1);
+    clone::new_clone(&repo, &backend, &NoopTasks, "b1", None).unwrap();
+    assert!(!repo.pool_slot_dir(1).join("meta").exists());
+    let guard = FileLock::acquire(&repo.state_dir.join("refresh.lock")).unwrap();
+    backend.volume_mounted.set(true);
+    pool::refill_background(&repo, &backend).unwrap();
+    assert!(!repo.pool_slot_dir(1).join("meta").exists());
+    drop(guard);
+    pool::refill_background(&repo, &backend).unwrap();
+    assert!(repo.pool_slot_dir(1).join("meta").is_file());
+    assert_invariants(&repo, &backend);
+    trash::remove(&repo, &backend, &NoopTasks, "b1", false, false).unwrap();
+    let entries: Vec<PathBuf> = fs::read_dir(repo.trash_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    let guard = FileLock::acquire(&repo.state_dir.join("refresh.lock")).unwrap();
+    trash::reap_background(&repo, &backend, &entries[0]).unwrap();
+    assert!(entries[0].is_dir(), "reaper ignored refresh lock");
+    drop(guard);
+    backend.volume_mounted.set(false);
+    trash::reap_background(&repo, &backend, &entries[0]).unwrap();
+    assert!(entries[0].is_dir(), "reaper acted while volume unavailable");
+    backend.volume_mounted.set(true);
+    trash::reap_background(&repo, &backend, &entries[0]).unwrap();
+    assert!(!entries[0].exists());
+    assert_invariants(&repo, &backend);
+    golden::deinit(&repo, &backend).unwrap();
+    assert!(!repo.state_dir.exists());
+    pool::refill_background(&repo, &backend).unwrap();
+    let fake_entry = root.at(&["fake-trash-entry"]);
+    fs::create_dir_all(&fake_entry).unwrap();
+    trash::reap_background(&repo, &backend, &fake_entry).unwrap();
+    assert!(fake_entry.is_dir());
+    assert!(!repo.state_dir.exists());
+    assert!(!repo.clone_root.exists());
+}
+
+#[test]
+fn force_rm_and_mount_ensure_volume_when_detached() {
+    let root = TempRoot::new("volumemount");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    backend.volume_mounted.set(false);
+    let infos = clone::list(&repo, &backend).unwrap();
+    assert_eq!(infos.len(), 1);
+    assert!(!infos[0].mounted);
+    assert!(trash::remove(&repo, &backend, &tasks, "b1", false, false).is_err());
+    assert!(trash::remove(&repo, &backend, &tasks, "b1", true, false).is_ok());
+    assert_invariants(&repo, &backend);
+    backend.volume_mounted.set(false);
+    clone::mount(&repo, &backend, None).unwrap();
+    assert!(backend.volume_mounted.get());
+    assert_invariants(&repo, &backend);
+}

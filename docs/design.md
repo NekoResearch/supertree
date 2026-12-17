@@ -3,147 +3,169 @@
 ## Problem
 
 A fresh worktree should be ready to work in for ~10 ms and cost almost no disk, even when
-the repository has 100k installed dependency files that Git ignores.
+the repository has 100k installed dependency files that Git ignores. The same tool should
+run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
+copy-on-write storage layer differing per platform.
+
+## Layered architecture (0.2)
+
+```
+crates/supertree-core/      library, no platform storage calls
+  repo.rs                   repository discovery and state paths
+  model.rs                  Config, GoldenMeta, PoolMeta, CloneMeta, TrashEntry
+  git.rs                    git subprocess boundary and worktree admin files
+  backend.rs                Backend trait for storage and mount operations
+  task.rs                   Tasks trait for background refill and reap spawning
+  golden.rs                 golden build, refresh, deinit
+  pool.rs                   warm pool slots, refill, claim protocol
+  clone.rs                  new, list, mount
+  trash.rs                  deferred removal, gc, reaper
+  util.rs, lock.rs          atomic files, key-value records, flock
+
+crates/supertree/           binary crate, platform selection and CLI
+  platform/macos.rs         APFS disk image backend
+  platform/linux.rs         btrfs image snapshot backend
+  main.rs                   argument parsing, ProcessTasks, command dispatch
+```
+
+`supertree-core` contains all state machines and never calls `clonefile`, `hdiutil`,
+`mount`, or `btrfs`. Platform code implements `Backend`:
+
+- repo volume lifecycle: `prepare_volume`, `ensure_volume`, `volume_available`,
+  `teardown_volume`
+- golden storage: `golden_begin`, `golden_seal`, `golden_discard`, `golden_destroy`,
+  `golden_cleanup_all`
+- clone storage and mounts: `clone_create_cold`, `clone_activate`, `clone_mount`,
+  `clone_attached`, `clone_abort`, `clone_relocate`, `trash_delete`
+- pool storage: `pool_create`, `pool_slot_live`, `pool_claim`, `pool_cleanup`,
+  `cleanup_pool_strays`
+
+`Tasks` injects the two background process spawns (`__refill`, `__reap`). The CLI
+implements process spawning; tests implement synchronous simulated tasks. This keeps
+non-determinism injectable and makes the core state machine testable without mounts.
 
 ## What clove does
 
-Studied at `pierre-borckmans/clove` commit `c088e9d5` (v0.1.22). The relevant source files
-are `crates/clove-core/src/backend/{mod,image,sys_macos,btrfs}.rs`, `ops/create.rs`,
+Studied at `pierre-borckmans/clove` commit `c088e9d5` (v0.1.22). Relevant files are
+`crates/clove-core/src/backend/{mod,image,sys_macos,btrfs}.rs`, `ops/create.rs`,
 `ops/golden.rs`, `ops/registration.rs`, `spare.rs`, and `docs/internals.md`.
 
 macOS:
 
-- The golden worktree lives inside an APFS volume stored in one disk image file
-  (`.sparseimage` on macOS 15, ASIF on macOS 26+).
-- A clone is a `clonefile(2)` copy of that single image file, then `hdiutil` or
-  `diskutil image attach` mounts the copy as its own volume.
-- A clone's worktree sits one level below the volume root so volume metadata files stay
-  out of `git status`.
-- One pre-cloned, pre-mounted spare is kept per repository. `clove new` claims it by
-  renaming its image and its mount point, then refills the spare in the background.
-- Git registration is written directly (`.git/worktrees/<admin>/{gitdir,commondir,HEAD,index,locked}`
-  plus the worktree `.git` file), without running `git worktree add` or `git switch` when
-  the new branch starts at the golden commit.
+- The golden worktree lives inside an APFS volume in one disk image file.
+- A clone is a `clonefile(2)` copy of that single image file, mounted as its own volume.
+- One pre-mounted spare is claimed by renaming its image and mount point.
+- Git worktree admin files are written directly without `git worktree add` or
+  `git switch`.
 
 Linux:
 
 - One btrfs image per repository is mounted once.
-- Golden generations, clones, trash and checkpoints are subvolumes.
+- Golden generations, clones, and trash entries are subvolumes.
 - A clone is a btrfs subvolume snapshot, measured at ~8 ms on a 185k-file golden.
 
-The CoW primitive is one file clone plus a mount, or one subvolume snapshot. Everything else
-is bookkeeping, setup steps, stale refreshes, trash, and UI.
+## macOS backend
 
-## Alternative measured: directory-tree clonefile
+Same CoW primitive as clove and the 0.1 implementation. One sparseimage per golden
+generation and per clone, `clonefile(2)` for O(1) image copies, `hdiutil` attach/detach,
+warm pool slots pre-mounted at hidden paths under `<repo>.supertree`, deferred unmount on
+`rm`.
 
-Before adopting the image design, supertree measured recursive APFS `clonefile(2)` of a
-plain directory tree on the same machine.
+Directory-tree APFS `clonefile` was measured and rejected. On 5k tracked + 20k ignored
+files it took 372-573 ms, cost 5.9-7.5 MiB of new metadata, forced a 237 ms `git status`
+rehash, and `rm -rf` took 1.3 s. On 136k files it took 5.1-7.0 s, 39-45 MiB, a 1.75 s
+rehash, and 13.4 s to delete. Image-file clonefile took 1.28 ms regardless of file count
+and keeps inode numbers and ctimes inside the volume, so Git does not rehash.
 
-| Workload | `clonefile` directory | New disk per clone | First `git status` | `rm -rf` |
-|---|---|---|---|---|
-| 5,000 tracked + 20,000 ignored | 372-573 ms | 5.9-7.5 MiB | 237 ms (rehash), then 14 ms | 1,317 ms |
-| 36,000 tracked + 100,000 ignored | 5.1-7.0 s | 39-45 MiB | 1,752 ms (rehash), then 55 ms | 13,374 ms |
+## Linux backend
 
-Directory clones create new inodes and ctimes, so the golden index no longer matches and
-Git rehashes tracked files on first status. Claiming by rename is 0.1-0.15 ms, but the
-background clone itself costs seconds on big trees and recursive deletion costs seconds
-more. The image-file clone measured 1.28 ms regardless of file count, and an image clone
-keeps inode numbers and ctimes inside the volume, so Git does not rehash.
-
-Directory CoW was rejected. The image primitive is the right CoW mechanism on APFS.
-
-## supertree design
-
-supertree keeps the image-file CoW primitive and changes what surrounds it.
+One btrfs image per repository:
 
 ```
-<repo>/.git/supertree/                  state on the repo volume
-  config                                base, image_size, pool depth, warm commands
-  current                               current golden generation
-  golden/gen-N/image.sparseimage        golden volume image
-  golden/gen-N/{HEAD,index,meta}        snapshot matching the golden worktree
-  pool/slot-<k>/{image.sparseimage,meta}
-  clones/<name>/{image.sparseimage,meta}
-  trash/<id>/{entry,clone/}             removed clone awaiting detach
-  logs/{refill,reap}.log
-  lock, refresh.lock, pool/lock         flock files
-
-<repo parent>/<repo>.supertree/         clone root, same volume as the state
-  <name>/                               mounted clone volume
-    <repo>/                             git worktree
-  .supertree-pool-<k>/                  pre-mounted, pre-cloned warm pool entry
-  .supertree-trash-<id>/                renamed busy/removed mount, awaiting detach
+<repo>/.git/supertree/pool.btrfs      sparse file formatted with mkfs.btrfs
+<repo>/.git/supertree/...             state, meta, logs, locks
+<repo>.supertree/                     btrfs image mounted once
+  .supertree-golden/gen-<N>/<repo>/   golden worktree subvolume
+  .supertree-pool-<k>/<repo>/         pre-snapshotted warm pool slot
+  <name>/<repo>/                      clone subvolume snapshot
+  .supertree-trash-<id>/              hidden removed clone subvolume
 ```
 
 Flow:
 
-1. `init` creates the golden sparse image, mounts it, runs `git worktree add --detach`
-   inside it, runs the user's `--warm` commands in order, refreshes and snapshots the
-   index and HEAD, detaches, drops the golden registration, and fills the pool.
-2. `new <branch>` atomically creates the branch with `git update-ref` using an
-   all-zero old value (fails if the branch exists), reserves a clone slot, copies the
-   golden index snapshot, and claims a ready pool slot with metadata renames. With no
-   ready slot it `clonefile`s the golden image and attaches it. It then writes the Git
-   worktree admin files and `.git` pointer directly, saves the clone meta, and spawns a
-   detached `__refill`.
-3. A pool slot is only claimable after `meta` exists. Publishing `meta` happens last, so
-   an in-progress refill is invisible to `new`. A claiming slot holds a `claiming` marker
-   and is ignored by refill cleanup, so claim and refill do not race on the same slot.
-   Claim never takes the pool lock; refill does, and only one refill runs at a time.
-4. `rm <name>` checks `git status --porcelain` (unless `--force`), then under the repo
-   lock it writes a trash entry, renames the mount point to a hidden path in the same
-   clone root, renames the clone state folder into trash, and deletes the Git admin
-   registration. A detached `__reap` runs `hdiutil detach` and deletes the state and image.
-   The caller does not wait for the detach.
-5. `refresh` builds generation N+1 beside generation N, rewrites the warm image from
-   scratch, swaps the current generation under the repo lock, removes generation N, and
-   replaces stale pool slots. Existing clones are independent cloned images and are not
-   touched.
+1. `init` creates the sparse btrfs image in the repository state directory, formats it
+   with an empty seed root so the mount root stays user-owned, and mounts it at
+   `<repo>.supertree` with `loop,user_subvol_rm_allowed`. Mount tries direct `mount`,
+   then `mount <clone_root>` through `/etc/fstab`, then `sudo -n mount`, and reports the
+   exact command to run if all fail.
+2. The golden worktree is created inside a btrfs subvolume at
+   `.supertree-golden/gen-<N>/<repo>`. It is warmed and snapshotted exactly like macOS.
+3. `new` cold snapshots the golden subvolume to `<clone_root>/<name>`. Warm pool claims
+   rename `.supertree-pool-<k>` to `<clone_root>/<name>`. No per-clone mount exists.
+4. `rm` renames the clone subvolume to a hidden trash path. The reaper deletes it with
+   `btrfs subvolume delete`, falling back to making it writable and `remove_dir_all`.
+5. `refresh` builds the next golden subvolume beside the old one, swaps generations,
+   deletes the old subvolume, and replaces pool snapshots. Existing clones are independent
+   snapshots.
+6. `ls` reports all clones as `detached` when the single btrfs volume is not mounted;
+   `mount` mounts the volume and all clones appear again.
 
-### Why this beats clove
+Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
+mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
+`/etc/fstab` line with `user` makes later mounts unprivileged.
 
-| Change | clove | supertree | Measured effect |
-|---|---|---|---|
-| Pool depth | one mounted spare per repo | up to 16, default 1 | parallel `new` calls do not all queue on one spare; 4 concurrent `new` with depth 2 took 420 ms wall, two from pool and two cold attaches in parallel |
-| Hot path | spare claim, then `git branch` + `git symbolic-ref`, copy/env steps, bookkeeping | pool claim, one atomic `git update-ref`, direct admin files | `new` median 20.0 ms CLI wall vs clove 95.8 ms in-process on this machine |
-| Cold path | mount + checkout + setup + other | clonefile + attach + direct admin files | cold `new` median 189.3 ms CLI wall vs clove 361.4 ms in-process |
-| Removal | synchronous detach, move to trash, bookkeeping | clean check, rename to hidden mount, detach + delete in background | visible `rm` median 27.6 ms vs clove 534.3 ms; background detach still costs ~0.3 s |
-| Dependencies | large Rust dependency set | none (std, `clonefile` and `flock` FFI, `hdiutil`, `git`) | binary builds in ~3 s; `supertree ls` is ~5 ms wall |
+## Warm pool and concurrency
 
-Clove's single spare and 60 ms of other work per `new` set its floor. supertree's pool claim
-is metadata-only, its registration writes the same Git files without two extra Git
-subprocesses, and `rm` returns before the slow unmount. Clove's synchronous `rm` pays the
-unmount on every agent cleanup cycle.
+macOS and Linux both keep pool depth 1..16, default 1. On Linux the snapshot is fast
+(~8 ms) but the pool still removes snapshot work from `new` and gives the same claim
+semantics on both platforms.
 
-### Honest limits of the win
+- A pool slot is claimable only when `meta` exists. Refill publishes `meta` last.
+- A claiming slot has a `claiming` marker; refill cleanup skips it. Claim removes `meta`,
+  marks the slot, then calls `backend.pool_claim`. A failed claim (`Ok(false)`) cleans the
+  slot and falls back to the cold path.
+- Claim does not take the pool lock. Refill takes `pool/lock`; `new` holds the repo lock
+  only around branch creation, reservation, snapshot/copy, and claim.
+- `rm` verifies cleanliness, then under the repo lock writes a trash entry, relocates the
+  clone mount, moves clone state, removes registration, and spawns the reaper. The caller
+  does not wait for detach or subvolume delete.
 
-- Removing a clone in 27 ms only hides and schedules the ~0.3 s unmount and image delete.
-  If something holds the volume, the detached reaper fails, leaves the trash entry, and
-  `supertree gc` retries later.
-- `rm` does not wait for detach, so free disk space returns slightly after the command exits.
-- clove's `new` includes ~3 ms of env setup and ~0.7 ms of file copies that supertree v0.1
-  does not implement. On the other side, supertree numbers include CLI process startup and
-  clove's bench numbers are in-process library timings. Both ran on the same machine with
-  the same file counts, but clove's fixture generates different file sizes and tree shape.
+## Benchmarks (macOS)
 
-## Benchmarks
-
-Machine: Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS. Clove `bench_new` built from commit
-`c088e9d5` in release mode, 5000 tracked files + 20000 ignored files, 1 warm-up and 5 timed
-iterations, both modes. supertree measured by a Python harness that creates a 5000 tracked
-+ 20000 ignored fixture and times CLI wall clock for 8 pool cycles and 3 cold cycles.
+Machine: Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS. Clove `bench_new` built from
+`c088e9d5` in release mode, 5000 tracked + 20000 ignored files, 1 warm-up and 5 timed
+iterations. supertree 0.1 measured by a Python harness on a same-count fixture, 8 pool
+cycles and 3 cold cycles, CLI wall time.
 
 | Metric | clove | supertree |
 |---|---|---|
-| init | 16,330 ms | 3,938 ms (different warm command; not apples-to-apples) |
-| `new` with warm clone | 95.8 ms (spare) | 20.0 ms median (16.5-28.6) |
-| `new` cold | 361.4 ms | 189.3 ms median (186.5-209.0) |
-| `rm` visible | 534.3 ms | 27.6 ms median (23.5-35.1) |
-| `git status` in a fresh clone | not reported by clove bench | 57.2 ms median |
+| `new` with warm clone | 95.8 ms (spare) | 20.0 ms median |
+| `new` cold | 361.4 ms | 189.3 ms median |
+| `rm` visible | 534.3 ms | 27.6 ms median |
+| `git status` in a fresh clone | not reported | 57.2 ms median |
 
-Clove step breakdown on this machine: spare claim 0.3 ms, checkout 31.3 ms, copy files
-0.7 ms, setup env 3.4 ms, other 59.7 ms. Removal: unmount 357.7 ms, move to trash 23.4 ms,
-other 153.2 ms. Cold: mount 269.8 ms.
+Clove spare breakdown: claim 0.3 ms, checkout 31.3 ms, copy 0.7 ms, setup 3.4 ms, other
+59.7 ms. Removal: unmount 357.7 ms, move to trash 23.4 ms, other 153.2 ms. Cold mount
+269.8 ms. The 0.2 refactor keeps the macOS storage flow unchanged; Linux performance is
+not benchmarked yet, only verified functionally.
+
+## Verification and property tests
+
+- macOS host: `cargo test --release` runs the CLI lifecycle E2E test and `supertree-core`
+  property tests with a simulated backend and simulated synchronous tasks.
+- Linux: privileged Docker container with `rust:1.99`, `git`, `btrfs-progs`, and
+  `util-linux` runs the same workspace tests, including the btrfs backend E2E lifecycle,
+  size parser property tests, and the core property tests.
+- Deterministic PRNG properties cover config/meta roundtrips, key-value rejection rules,
+  name sanitize/validate invariants, Linux size parsing, and randomized stateful operation
+  sequences checking clone registration, clean worktrees, pool slot validity, no claiming
+  markers, and empty trash after synchronous tasks.
+- Regression properties exist for bugs found during development: pool claim failure
+  fallback, trash relocate rollback preserving the clone, activation failure rolling back
+  `new`, failed warm init rollback, failed refresh preserving the old generation and
+  clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
+  refresh lock is held or storage is unmounted, background tasks never recreating state
+  after deinit, and `rm --force` / `mount` ensuring the Linux volume is mounted first.
 
 ## Limits
 
@@ -154,70 +176,33 @@ other 153.2 ms. Cold: mount 269.8 ms.
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Config field | 4096 bytes max, no newlines |
 | Pool cleanup slots | 256 max before `deinit` refuses |
-| Image size | configured sparse image max, default 300G |
-| Clone tree children | bounded by 16 pool slots per repository; one repo lock |
-| Background processes | one refill active under `pool/lock`; one reaper per trash entry under `reap.lock` |
-| Test sandbox walk | 10,000 directories |
-| Subprocess waits | no explicit timeout in v0.1; `hdiutil`, `git`, and warm commands wait for exit |
+| Image size | configured max, default 300G; Linux parses K/M/G/T binary units up to 1 EiB |
+| Sim tree copy | 10,000 directory entries max |
+| Test cleanup walk | 10,000 directories max |
+| Background tasks | one refill under `pool/lock`; one reaper per trash entry under `reap.lock`; refresh-lock guard waits at most 1000 ms |
+| Subprocess waits | no explicit timeout in 0.2; `hdiutil`, `btrfs`, `mount`, `git`, and warm commands wait for exit |
 
 ## Fault model
 
 - Process crash releases every `flock` lock.
-- `init`/`refresh` warm failure detaches the golden image, drops any golden worktree
-  registration, and removes the half-built generation. A failed refresh leaves the old
-  generation current.
-- `new` failure after branch creation restores state: detaches the mount, removes the
-  registration, state folder, and mount point, and deletes the branch ref only if it still
-  points at the created commit.
-- A crash in the middle of `new` is not automatically collected in v0.1. It can leave an
-  admin directory, a clone folder, or a branch ref; retrying the same name reports the
-  leftover and asks for manual cleanup.
-- `rm` on a dirty clone refuses unless `--force`. An unmounted clone refuses unless
-  `--force`. If the background detach fails because a process holds the volume, the clone
-  is already hidden and unregistered and the trash entry stays for `gc`.
-- Reboot detaches clones and pool volumes. `ls` shows clones as `detached`; `mount` or
-  `mount <name>` reattaches; a stale pool slot is never claimed and is replaced by the next
-  refill.
-- Disk full or `hdiutil` failure returns the underlying error and runs the same cleanup as
-  warm failure or clone failure. No partial clone is registered in Git.
-- Concurrency: `lock` serializes claim, registration reservation, trash moves, and
-  generation swap; `pool/lock` serializes refills; `refresh.lock` serializes golden builds.
-  Claim and refill coordinate through the slot `meta` file and `claiming` marker instead of
-  blocking the hot path on the pool lock.
+- Warm/init failure detaches/discards golden storage, drops registration, removes the
+  half-built generation or full init state, unmounts any Linux volume, and leaves the repo
+  clean for retry.
+- Refresh failure leaves the old generation current and existing clones untouched.
+- `new` failure restores branch, registration, clone state, storage, and mount. Cold path
+  failures and activation failures are both covered by property tests.
+- `rm` failure before the trash entry completes relocates the clone back and leaves it
+  registered; a failed relocate is covered by a property test.
+- Busy macOS volumes or Linux reaper failures leave the trash entry for `gc`.
+- Reboot detaches macOS clone volumes and the Linux btrfs volume. `ls` shows clones
+  detached; `mount` reattaches. On Linux mounting needs the configured privilege path.
+- Disk full or platform command failure returns the underlying error and runs cleanup.
+- Crash in the middle of `new` still can leave partial state needing manual cleanup in 0.2.
 
-## Napkin math
+## Roadmap
 
-- Golden image clonefile: 1.28 ms for a sparseimage; clove measured 0.2 ms for its image.
-  Independent of file count.
-- Mount: 140-560 ms observed for `hdiutil attach`, clove median 270 ms. Claiming a mounted
-  pool slot is two renames, 0.1-0.3 ms.
-- Detach: 237-1,009 ms observed for `hdiutil detach`; clove median 358 ms. Pushed off the
-  caller's path by `rm`.
-- Hot path `new`: ~1.5 ms process startup + 3.5 ms `git rev-parse` repo discovery +
-  ~4.4 ms `git update-ref` + ~5-6 ms file metadata and spawn = ~16-24 ms.
-- One mounted pool slot costs a mounted APFS volume and one sparseimage clone; disk delta is
-  APFS metadata plus index changes, shared blocks are free until written.
-- Directory clonefile cost scales with file count (373 ms at 25k files, 5.1 s at 136k) and
-  breaks index stat matching; image clonefile is O(1).
-
-## Interfaces
-
-- `image`: `clonefile(2)` FFI, `hdiutil create/attach/detach`, mount detection by comparing
-  `st_dev` with the parent directory.
-- `git`: subprocess boundary for `rev-parse`, `update-ref`, `worktree add`, `branch -d`,
-  `status --porcelain`, `update-index`; direct file writes for worktree registration.
-- `lock`: `flock(2)` FFI wrapper with blocking and non-blocking acquisition.
-- `repo`/`model`: canonical repository discovery, state paths, validated key-value records.
-- `golden`, `pool`, `clone`, `trash`: state machines over generations, pool slots, clones,
-  and trash entries.
-
-## Roadmap after v0.1
-
-- Multiple warm steps with input hashes to skip unchanged warm steps on refresh.
-- Copy local ignored env files into clones (clove's `copy`).
-- Linux backend: btrfs subvolume snapshots when the repo lives on btrfs, reflink/file copy
-  fallback otherwise.
-- Config file (`.supertree.toml`) and toolchain detection.
-- Trash restore, fork from clone, checkpoints, disk usage accounting, stale-clone GC.
+- Trash restore, fork from clone, checkpoints, disk usage accounting.
+- Incremental warm-step skipping, env-file copy, toolchain detection.
+- Linux fallback for unprivileged/no-btrfs hosts (XFS reflink or documented ext4 limit).
+- Subprocess timeouts and interrupted-create GC.
 - macOS 26 ASIF attach path once testable.
-- Subprocess timeouts and auto-cleanup of interrupted `new` state.

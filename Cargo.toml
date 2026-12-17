@@ -1,10 +1,13 @@
-[package]
-name = "supertree"
-version = "0.1.0"
+[workspace]
+resolver = "3"
+members = ["crates/supertree-core", "crates/supertree"]
+
+[workspace.package]
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 warnings = "deny"
 

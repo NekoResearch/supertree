@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::backend::Backend;
 use crate::git;
-use crate::image;
 use crate::model::{CloneMeta, Config, GoldenMeta};
 use crate::pool;
 use crate::repo::{Repo, sanitize_name, validate_name};
+use crate::task::Tasks;
 use crate::util::{Res, fail, now_unix};
 
 pub struct CloneInfo {
@@ -19,7 +20,13 @@ struct PreparedClone {
     golden_commit: String,
 }
 
-pub fn new_clone(repo: &Repo, branch: &str, name_arg: Option<&str>) -> Res<PathBuf> {
+pub fn new_clone(
+    repo: &Repo,
+    backend: &dyn Backend,
+    tasks: &dyn Tasks,
+    branch: &str,
+    name_arg: Option<&str>,
+) -> Res<PathBuf> {
     repo.ensure_state()?;
     if branch.is_empty() {
         return fail("branch must not be empty");
@@ -35,10 +42,19 @@ pub fn new_clone(repo: &Repo, branch: &str, name_arg: Option<&str>) -> Res<PathB
     let admin_name = repo.admin_name(&name);
     let setup = {
         let _lock = repo.lock()?;
-        prepare_clone(repo, branch, &name, &admin_name, &state_clone, &mount)?
+        prepare_clone(
+            repo,
+            backend,
+            branch,
+            &name,
+            &admin_name,
+            &state_clone,
+            &mount,
+        )?
     };
     if let Err(error) = finish_clone(
         repo,
+        backend,
         &setup,
         branch,
         &name,
@@ -47,19 +63,20 @@ pub fn new_clone(repo: &Repo, branch: &str, name_arg: Option<&str>) -> Res<PathB
         &mount,
         &state_clone,
     ) {
-        let _ = image::detach(&mount, true);
-        let _ = fs::remove_dir_all(&mount);
+        let _ = backend.clone_abort(repo, &name, &mount, true);
         let _ = git::drop_admin(&repo.common_dir, &admin_name, &wt);
         let _ = fs::remove_dir_all(&state_clone);
         git::delete_created_branch(&repo.main_root, branch, &setup.golden_commit);
         return Err(error);
     }
-    pool::spawn_refill(repo);
+    tasks.refill(repo);
     Ok(wt)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_clone(
     repo: &Repo,
+    backend: &dyn Backend,
     branch: &str,
     name: &str,
     admin_name: &str,
@@ -72,6 +89,7 @@ fn prepare_clone(
         Config::load(&repo.config_path()).map_err(|e| format!("{e}; run `supertree init`"))?;
     let generation = repo.current_generation()?;
     let golden = GoldenMeta::load(&repo.golden_gen_dir(generation).join("meta"))?;
+    backend.ensure_volume(repo)?;
     check_new_paths(repo, name, state_clone, mount, admin_name)?;
     fs::create_dir_all(repo.clones_dir())
         .map_err(|e| format!("create {}: {e}", repo.clones_dir().display()))?;
@@ -84,10 +102,9 @@ fn prepare_clone(
         let snapshot = repo.golden_gen_dir(generation).join("index");
         fs::copy(&snapshot, state_clone.join("index"))
             .map_err(|e| format!("copy index snapshot: {e}"))?;
-        let target_image = state_clone.join("image.sparseimage");
-        let claimed = pool::try_claim(repo, &config, &golden, &target_image, mount)?;
+        let claimed = pool::try_claim(repo, backend, &config, &golden, name, mount)?;
         if !claimed {
-            image::clone_image(&repo.golden_image(generation), &target_image)?;
+            backend.clone_create_cold(repo, generation, name, mount)?;
         }
         Ok(PreparedClone {
             cold: !claimed,
@@ -128,6 +145,7 @@ fn check_new_paths(
 #[allow(clippy::too_many_arguments)]
 fn finish_clone(
     repo: &Repo,
+    backend: &dyn Backend,
     setup: &PreparedClone,
     branch: &str,
     name: &str,
@@ -138,9 +156,7 @@ fn finish_clone(
 ) -> Res<()> {
     assert!(wt.is_absolute());
     if setup.cold {
-        let image_path = state_clone.join("image.sparseimage");
-        image::attach(&image_path, mount)?;
-        image::write_never_index(mount)?;
+        backend.clone_activate(repo, name, mount)?;
     }
     let index_source = state_clone.join("index");
     let head = format!("ref: refs/heads/{branch}\n");
@@ -165,7 +181,7 @@ fn finish_clone(
     meta.save(&state_clone.join("meta"))
 }
 
-pub fn list(repo: &Repo) -> Res<Vec<CloneInfo>> {
+pub fn list(repo: &Repo, backend: &dyn Backend) -> Res<Vec<CloneInfo>> {
     let dir = repo.clones_dir();
     let mut infos = Vec::new();
     let entries = match fs::read_dir(&dir) {
@@ -179,7 +195,8 @@ pub fn list(repo: &Repo) -> Res<Vec<CloneInfo>> {
             continue;
         }
         let meta = CloneMeta::load(&meta_path)?;
-        let mounted = image::is_mounted(Path::new(&meta.mount));
+        let mount = Path::new(&meta.mount);
+        let mounted = backend.clone_attached(repo, &meta.name, mount);
         infos.push(CloneInfo { meta, mounted });
     }
     infos.sort_by(|a, b| a.meta.name.cmp(&b.meta.name));
@@ -212,26 +229,25 @@ pub fn print_list(infos: &[CloneInfo]) {
     }
 }
 
-pub fn mount(repo: &Repo, name: Option<&str>) -> Res<()> {
+pub fn mount(repo: &Repo, backend: &dyn Backend, name: Option<&str>) -> Res<()> {
+    backend.ensure_volume(repo)?;
     let names: Vec<String> = match name {
         Some(name) => vec![name.to_string()],
-        None => list(repo)?.into_iter().map(|info| info.meta.name).collect(),
+        None => list(repo, backend)?
+            .into_iter()
+            .map(|info| info.meta.name)
+            .collect(),
     };
     for name in names {
-        mount_one(repo, &name)?;
+        mount_one(repo, backend, &name)?;
     }
     Ok(())
 }
 
-fn mount_one(repo: &Repo, name: &str) -> Res<()> {
+fn mount_one(repo: &Repo, backend: &dyn Backend, name: &str) -> Res<()> {
     let state_clone = repo.clone_dir(name);
     let meta = CloneMeta::load(&state_clone.join("meta"))
         .map_err(|_| format!("no clone named `{name}`"))?;
     let mount_path = PathBuf::from(&meta.mount);
-    if image::is_mounted(&mount_path) {
-        return Ok(());
-    }
-    let image_path = state_clone.join("image.sparseimage");
-    image::attach(&image_path, &mount_path)?;
-    image::write_never_index(&mount_path)
+    backend.clone_mount(repo, name, &mount_path)
 }

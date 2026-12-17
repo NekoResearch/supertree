@@ -1,21 +1,29 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::backend::Backend;
 use crate::git;
-use crate::image;
 use crate::lock::FileLock;
 use crate::model::{CloneMeta, TrashEntry};
 use crate::repo::Repo;
+use crate::task::Tasks;
 use crate::util::{Res, fail, now_id};
 
-pub fn remove(repo: &Repo, name: &str, force: bool, delete_branch: bool) -> Res<()> {
+pub fn remove(
+    repo: &Repo,
+    backend: &dyn Backend,
+    tasks: &dyn Tasks,
+    name: &str,
+    force: bool,
+    delete_branch: bool,
+) -> Res<()> {
     repo.ensure_state()?;
     let state_clone = repo.clone_dir(name);
     let meta = CloneMeta::load(&state_clone.join("meta"))
         .map_err(|_| format!("no clone named `{name}`"))?;
     let wt = PathBuf::from(&meta.path);
     let mount = PathBuf::from(&meta.mount);
-    check_removable(&wt, &mount, name, force)?;
+    check_removable(repo, backend, &wt, &mount, name, force)?;
     let admin_name = repo.admin_name(name);
     let admin_dir = repo.admin_dir(&admin_name);
     if admin_dir.exists() && !git::admin_matches(&admin_dir, &wt) {
@@ -24,19 +32,27 @@ pub fn remove(repo: &Repo, name: &str, force: bool, delete_branch: bool) -> Res<
             admin_dir.display()
         ));
     }
-    let trash_entry = move_out_of_the_way(repo, name, force, &state_clone, &mount, &admin_dir)?;
-    spawn_reap(repo, &trash_entry);
+    let trash_entry =
+        move_out_of_the_way(repo, backend, name, force, &state_clone, &mount, &admin_dir)?;
+    tasks.reap(repo, &trash_entry);
     if delete_branch && let Err(error) = git::delete_branch(&repo.main_root, &meta.branch) {
         eprintln!("supertree: kept branch `{}`: {error}", meta.branch);
     }
     Ok(())
 }
 
-fn check_removable(wt: &Path, mount: &Path, name: &str, force: bool) -> Res<()> {
+fn check_removable(
+    repo: &Repo,
+    backend: &dyn Backend,
+    wt: &Path,
+    mount: &Path,
+    name: &str,
+    force: bool,
+) -> Res<()> {
     if force {
         return Ok(());
     }
-    if !image::is_mounted(mount) {
+    if !backend.clone_attached(repo, name, mount) {
         return fail(format!(
             "clone `{name}` is not mounted; run `supertree mount {name}` first or pass --force"
         ));
@@ -52,6 +68,7 @@ fn check_removable(wt: &Path, mount: &Path, name: &str, force: bool) -> Res<()> 
 
 fn move_out_of_the_way(
     repo: &Repo,
+    backend: &dyn Backend,
     name: &str,
     force: bool,
     state_clone: &Path,
@@ -63,10 +80,12 @@ fn move_out_of_the_way(
     let trash_entry = trash_root.join(&id);
     let hidden_mount = repo.clone_root.join(format!(".supertree-trash-{id}"));
     let _lock = repo.lock()?;
+    backend.ensure_volume(repo)?;
     fs::create_dir_all(&trash_root).map_err(|e| format!("create {}: {e}", trash_root.display()))?;
     fs::create_dir(&trash_entry).map_err(|e| format!("create {}: {e}", trash_entry.display()))?;
     let moved = move_entries(
         repo,
+        backend,
         name,
         force,
         state_clone,
@@ -84,7 +103,8 @@ fn move_out_of_the_way(
 
 #[allow(clippy::too_many_arguments)]
 fn move_entries(
-    _repo: &Repo,
+    repo: &Repo,
+    backend: &dyn Backend,
     name: &str,
     force: bool,
     state_clone: &Path,
@@ -94,8 +114,7 @@ fn move_entries(
     trash_entry: &Path,
 ) -> Res<()> {
     let moved_mount = if mount.exists() {
-        fs::rename(mount, hidden_mount)
-            .map_err(|e| format!("hide mount {}: {e}", mount.display()))?;
+        backend.clone_relocate(repo, mount, hidden_mount)?;
         true
     } else {
         false
@@ -103,7 +122,7 @@ fn move_entries(
     let clone_target = trash_entry.join("clone");
     if let Err(e) = fs::rename(state_clone, &clone_target) {
         if moved_mount {
-            let _ = fs::rename(hidden_mount, mount);
+            let _ = backend.clone_relocate(repo, hidden_mount, mount);
         }
         return fail(format!("move clone state to trash: {e}"));
     }
@@ -115,7 +134,7 @@ fn move_entries(
     if let Err(e) = entry.save(&trash_entry.join("entry")) {
         let _ = fs::rename(&clone_target, state_clone);
         if moved_mount {
-            let _ = fs::rename(hidden_mount, mount);
+            let _ = backend.clone_relocate(repo, hidden_mount, mount);
         }
         return Err(e);
     }
@@ -130,39 +149,18 @@ fn move_entries(
     Ok(())
 }
 
-fn spawn_reap(repo: &Repo, trash_entry: &Path) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let logs = repo.logs_dir();
-    let _ = fs::create_dir_all(&logs);
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logs.join("reap.log"));
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(exe);
-    command
-        .arg("__reap")
-        .arg(trash_entry)
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .process_group(0);
-    match log {
-        Ok(file) => {
-            let stderr = file.try_clone().ok();
-            command.stdout(Stdio::from(file));
-            command.stderr(stderr.map_or(Stdio::null(), Stdio::from));
-        }
-        Err(_) => {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
+pub fn reap_background(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
+    if !repo.config_path().is_file() || !backend.volume_available(repo) {
+        return Ok(());
     }
-    let _ = command.spawn();
+    let refresh_lock = repo.state_dir.join("refresh.lock");
+    let Some(_guard) = FileLock::try_acquire_existing_wait(&refresh_lock, 1000)? else {
+        return Ok(());
+    };
+    reap_entry(repo, backend, entry)
 }
 
-pub fn reap_entry(entry: &Path) -> Res<()> {
+pub fn reap_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {
     assert!(entry.is_absolute());
     if !entry.is_dir() {
         return Ok(());
@@ -172,17 +170,11 @@ pub fn reap_entry(entry: &Path) -> Res<()> {
     };
     let data = TrashEntry::load(&entry.join("entry"))?;
     let hidden = PathBuf::from(&data.mount);
-    if image::is_mounted(&hidden) {
-        image::detach(&hidden, data.force)?;
-    }
-    if hidden.exists() {
-        fs::remove_dir_all(&hidden)
-            .map_err(|e| format!("remove hidden mount {}: {e}", hidden.display()))?;
-    }
+    backend.trash_delete(repo, &hidden, data.force)?;
     fs::remove_dir_all(entry).map_err(|e| format!("remove trash {}: {e}", entry.display()))
 }
 
-pub fn gc(repo: &Repo) -> Res<u32> {
+pub fn gc(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
     repo.ensure_state()?;
     let root = repo.trash_dir();
     let mut cleaned = 0;
@@ -196,7 +188,7 @@ pub fn gc(repo: &Repo) -> Res<u32> {
         if !path.is_dir() {
             continue;
         }
-        match reap_entry(&path) {
+        match reap_entry(repo, backend, &path) {
             Ok(()) => cleaned += 1,
             Err(error) => eprintln!("supertree: cannot reap {}: {error}", path.display()),
         }

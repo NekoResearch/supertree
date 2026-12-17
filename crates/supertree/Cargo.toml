@@ -1,0 +1,15 @@
+[package]
+name = "supertree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "supertree"
+path = "src/main.rs"
+
+[dependencies]
+supertree-core = { path = "../supertree-core" }
+
+[lints]
+workspace = true

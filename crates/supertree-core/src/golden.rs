@@ -3,8 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::backend::Backend;
 use crate::git;
-use crate::image;
 use crate::model::{Config, GoldenMeta, validate_pool_depth, validate_warm_steps};
 use crate::pool;
 use crate::repo::Repo;
@@ -18,7 +18,7 @@ pub struct BuildOptions {
     pub warm_steps: Option<Vec<String>>,
 }
 
-pub fn init(repo: &Repo, opts: BuildOptions) -> Res<GoldenMeta> {
+pub fn init(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
     repo.ensure_state()?;
     if repo.current_path().exists() {
         return fail(format!(
@@ -27,11 +27,24 @@ pub fn init(repo: &Repo, opts: BuildOptions) -> Res<GoldenMeta> {
         ));
     }
     let _refresh_lock = repo.refresh_lock()?;
+    let result = init_inner(repo, backend, opts);
+    if result.is_err() {
+        let _ = backend.golden_cleanup_all(repo);
+        let _ = backend.cleanup_pool_strays(repo);
+        let _ = backend.teardown_volume(repo);
+        let _ = fs::remove_dir_all(&repo.state_dir);
+        let _ = fs::remove_dir(&repo.clone_root);
+    }
+    result
+}
+
+fn init_inner(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
     let config = init_config(repo, opts)?;
-    let meta = build_golden(repo, &config, 1)?;
+    backend.prepare_volume(repo, &config)?;
+    let meta = build_golden(repo, backend, &config, 1)?;
     config.save(&repo.config_path())?;
     repo.write_generation(1)?;
-    fill_pool_warn(repo, &config, &meta);
+    fill_pool_warn(repo, backend, &config, &meta);
     println!(
         "golden gen 1 ready at {} ({})",
         short(&meta.commit),
@@ -61,7 +74,7 @@ fn init_config(repo: &Repo, opts: BuildOptions) -> Res<Config> {
     })
 }
 
-pub fn refresh(repo: &Repo, opts: BuildOptions) -> Res<GoldenMeta> {
+pub fn refresh(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
     repo.ensure_state()?;
     let _refresh_lock = repo.refresh_lock()?;
     let old_generation = repo.current_generation()?;
@@ -70,14 +83,15 @@ pub fn refresh(repo: &Repo, opts: BuildOptions) -> Res<GoldenMeta> {
     let generation = old_generation
         .checked_add(1)
         .ok_or_else(|| "generation overflow".to_string())?;
-    let meta = build_golden(repo, &config, generation)?;
+    backend.ensure_volume(repo)?;
+    let meta = build_golden(repo, backend, &config, generation)?;
     config.save(&repo.config_path())?;
     {
         let _lock = repo.lock()?;
         repo.write_generation(generation)?;
     }
-    prune_golden(repo, generation);
-    fill_pool_warn(repo, &config, &meta);
+    prune_golden(repo, backend, generation)?;
+    fill_pool_warn(repo, backend, &config, &meta);
     println!(
         "golden gen {generation} ready at {} ({})",
         short(&meta.commit),
@@ -107,89 +121,110 @@ fn apply_overrides(repo: &Repo, config: &mut Config, opts: BuildOptions) -> Res<
     Ok(())
 }
 
-fn fill_pool_warn(repo: &Repo, config: &Config, meta: &GoldenMeta) {
-    if let Err(error) = pool::fill_blocking(repo, config, meta) {
+fn fill_pool_warn(repo: &Repo, backend: &dyn Backend, config: &Config, meta: &GoldenMeta) {
+    if let Err(error) = pool::fill_blocking(repo, backend, config, meta) {
         eprintln!("supertree: warning: pool fill failed: {error}");
     }
 }
 
-pub fn deinit(repo: &Repo) -> Res<()> {
+pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
     repo.ensure_state()?;
     let _refresh_lock = repo.refresh_lock()?;
     let _lock = repo.lock()?;
-    let clones = crate::clone::list(repo)?;
+    let clones = crate::clone::list(repo, backend)?;
     if !clones.is_empty() {
         return fail(format!(
             "{} clone(s) still exist; remove them first",
             clones.len()
         ));
     }
-    pool::remove_all(repo)?;
-    let _ = crate::trash::gc(repo)?;
-    if let Ok(mut entries) = fs::read_dir(repo.trash_dir())
-        && entries.next().is_some()
-    {
-        return fail("trash entries are still detaching; run `supertree gc` and retry");
+    let available = backend.volume_available(repo);
+    if available {
+        backend.ensure_volume(repo)?;
     }
-    let golden_wt = repo.golden_mount().join(&repo.repo_name);
-    let _ = git::drop_registration_for(&repo.common_dir, &golden_wt);
+    pool::remove_all(repo, backend)?;
+    if available {
+        let _ = crate::trash::gc(repo, backend)?;
+        if let Ok(mut entries) = fs::read_dir(repo.trash_dir())
+            && entries.next().is_some()
+        {
+            return fail("trash entries are still detaching; run `supertree gc` and retry");
+        }
+    } else {
+        let _ = fs::remove_dir_all(repo.trash_dir());
+    }
+    backend.golden_cleanup_all(repo)?;
+    let roots = [repo.state_dir.as_path(), repo.clone_root.as_path()];
+    git::drop_registrations_under(&repo.common_dir, &roots)?;
+    backend.teardown_volume(repo)?;
     if repo.state_dir.exists() {
         fs::remove_dir_all(&repo.state_dir)
             .map_err(|e| format!("remove state dir {}: {e}", repo.state_dir.display()))?;
     }
-    let _ = fs::remove_dir(&repo.clone_root);
+    match fs::remove_dir(&repo.clone_root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return fail(format!(
+                "clone root {} is not empty: {e}",
+                repo.clone_root.display()
+            ));
+        }
+    }
     println!("supertree: deinitialized {}", repo.main_root.display());
     Ok(())
 }
 
-pub fn build_golden(repo: &Repo, config: &Config, generation: u32) -> Res<GoldenMeta> {
+pub fn build_golden(
+    repo: &Repo,
+    backend: &dyn Backend,
+    config: &Config,
+    generation: u32,
+) -> Res<GoldenMeta> {
     assert!(generation >= 1);
     let gen_dir = repo.golden_gen_dir(generation);
     if gen_dir.exists() {
         fs::remove_dir_all(&gen_dir).map_err(|e| format!("remove {}: {e}", gen_dir.display()))?;
     }
     fs::create_dir_all(&gen_dir).map_err(|e| format!("create {}: {e}", gen_dir.display()))?;
-    let mount = repo.golden_mount();
-    if image::is_mounted(&mount) {
-        image::detach(&mount, true)?;
-    }
-    if mount.exists() {
-        fs::remove_dir_all(&mount).map_err(|e| format!("remove {}: {e}", mount.display()))?;
-    }
-    let image_path = repo.golden_image(generation);
-    let wt = mount.join(&repo.repo_name);
-    let result = build_inner(repo, config, generation, &gen_dir, &image_path, &mount, &wt);
-    if result.is_err() {
-        let _ = image::detach(&mount, true);
-        let _ = git::drop_registration_for(&repo.common_dir, &wt);
+    let golden_root = match backend.golden_begin(repo, config, generation) {
+        Ok(root) => root,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&gen_dir);
+            return Err(error);
+        }
+    };
+    let wt = golden_root.join(&repo.repo_name);
+    let outcome = (|| -> Res<GoldenMeta> {
+        git::worktree_add_detached(&repo.main_root, &wt, &config.base)?;
+        run_warm_steps(&config.warm_steps, &wt)?;
+        snapshot_golden(&wt, generation, &gen_dir, config)
+    })();
+    let sealed = match outcome {
+        Ok(meta) => match backend.golden_seal(repo, generation) {
+            Ok(()) => Ok(meta),
+            Err(error) => {
+                let _ = backend.golden_discard(repo, generation);
+                Err(error)
+            }
+        },
+        Err(error) => {
+            let _ = backend.golden_discard(repo, generation);
+            Err(error)
+        }
+    };
+    let drop_result = git::drop_registration_for(&repo.common_dir, &wt);
+    if sealed.is_err() {
+        let _ = backend.golden_discard(repo, generation);
         let _ = fs::remove_dir_all(&gen_dir);
-        let _ = fs::remove_dir_all(&mount);
+        return sealed;
     }
-    result
-}
-
-fn build_inner(
-    repo: &Repo,
-    config: &Config,
-    generation: u32,
-    gen_dir: &Path,
-    image_path: &Path,
-    mount: &Path,
-    wt: &Path,
-) -> Res<GoldenMeta> {
-    image::create_sparse_image(image_path, &config.image_size)?;
-    image::attach(image_path, mount)?;
-    image::write_never_index(mount)?;
-    git::worktree_add_detached(&repo.main_root, wt, &config.base)?;
-    let outcome = run_warm_steps(&config.warm_steps, wt)
-        .and_then(|()| snapshot_golden(wt, generation, gen_dir, config));
-    let detach_result = image::detach(mount, false);
-    let drop_result = git::drop_registration_for(&repo.common_dir, wt);
-    let _ = fs::remove_dir(mount);
-    let meta = outcome?;
-    detach_result?;
-    drop_result?;
-    Ok(meta)
+    if let Err(error) = drop_result {
+        let _ = backend.golden_discard(repo, generation);
+        let _ = fs::remove_dir_all(&gen_dir);
+        return Err(error);
+    }
+    sealed
 }
 
 fn run_warm_steps(steps: &[String], wt: &Path) -> Res<()> {
@@ -240,16 +275,28 @@ fn snapshot_golden(wt: &Path, generation: u32, gen_dir: &Path, config: &Config) 
     Ok(meta)
 }
 
-fn prune_golden(repo: &Repo, keep: u32) {
+fn prune_golden(repo: &Repo, backend: &dyn Backend, keep: u32) -> Res<()> {
     assert!(keep >= 1);
     let root = repo.state_dir.join("golden");
-    let Ok(entries) = fs::read_dir(&root) else {
-        return;
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return fail(format!("read {}: {e}", root.display())),
     };
+    let mut olds = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("gen-") && name != format!("gen-{keep}") && entry.path().is_dir() {
-            let _ = fs::remove_dir_all(entry.path());
+        if let Some(rest) = name.strip_prefix("gen-")
+            && let Ok(generation) = rest.parse::<u32>()
+            && generation != keep
+            && entry.path().is_dir()
+        {
+            olds.push((generation, entry.path()));
         }
     }
+    for (generation, path) in olds {
+        backend.golden_destroy(repo, generation)?;
+        fs::remove_dir_all(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
