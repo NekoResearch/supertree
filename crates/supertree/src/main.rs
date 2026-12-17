@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use supertree_core::clone;
+use supertree_core::gc;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::pool;
@@ -60,19 +61,23 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.3.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.4.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--copy <path>]...\n");
+    out.push_str("                 [--trash-keep-days <n>] [--no-detect]\n");
     out.push_str("  supertree new <branch> [--name <name>] [--base <ref>] [--existing]\n");
     out.push_str("  supertree fork <source> <branch> [--name <name>]\n");
     out.push_str("  supertree ls\n");
+    out.push_str("  supertree du\n");
     out.push_str("  supertree rm <name> [--force] [--delete-branch]\n");
     out.push_str("  supertree trash [empty]\n");
     out.push_str("  supertree restore <name|id>\n");
     out.push_str("  supertree mount [name]\n");
     out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                    [--warm <cmd>]... [--copy <path>]...\n");
+    out.push_str("                    [--trash-keep-days <n>]\n");
+    out.push_str("  supertree du\n");
     out.push_str("  supertree gc\n");
     out.push_str("  supertree deinit\n");
     out.push_str("  supertree help | version\n");
@@ -109,6 +114,14 @@ fn dispatch(args: &[String]) -> Res<()> {
         "refresh" => cmd_refresh(rest),
         "new" => cmd_new(rest),
         "fork" => cmd_fork(rest),
+        "du" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let backend = platform::backend();
+            let usage = clone::usage(&repo, backend.as_ref())?;
+            clone::print_usage(&usage);
+            Ok(())
+        }
         "ls" | "list" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
@@ -123,8 +136,14 @@ fn dispatch(args: &[String]) -> Res<()> {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
             let backend = platform::backend();
-            let count = trash::gc(&repo, backend.as_ref())?;
-            println!("supertree: checked {count} trash entries");
+            let report = gc::run(&repo, backend.as_ref())?;
+            println!(
+                "supertree: checked {} trash entries, purged {}, cleaned {} stale clones, {} stale pool slots",
+                report.trash_checked,
+                report.trash_purged,
+                report.stale_clones,
+                report.stale_pool_slots
+            );
             Ok(())
         }
         "trash" => cmd_trash(rest),
@@ -336,6 +355,14 @@ fn parse_build_options(args: &[String]) -> Res<BuildOptions> {
             "--copy" => {
                 let value = take_value(args, &mut index, flag)?.to_string();
                 opts.copy_paths.get_or_insert_with(Vec::new).push(value);
+            }
+            "--no-detect" => opts.no_detect = true,
+            "--trash-keep-days" => {
+                let raw = take_value(args, &mut index, flag)?;
+                let days: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("--trash-keep-days must be a number: {raw}"))?;
+                opts.trash_keep_days = Some(days);
             }
             _ => return fail(format!("unknown option `{arg}`")),
         }

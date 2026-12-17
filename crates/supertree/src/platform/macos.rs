@@ -10,7 +10,7 @@ use std::process::Command;
 use supertree_core::backend::Backend;
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
-use supertree_core::util::{Res, fail};
+use supertree_core::util::{Res, command_timeout, fail, run_command};
 
 const IMAGE_FILE: &str = "image.sparseimage";
 const POOL_PREFIX: &str = ".supertree-pool-";
@@ -30,10 +30,9 @@ fn os(text: &str) -> OsString {
 
 fn run(program: &str, args: &[OsString], what: &str) -> Res<String> {
     assert!(!program.is_empty());
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{what}: {e}"))?;
+    let mut command = Command::new(program);
+    command.args(args);
+    let output = run_command(command, what, command_timeout())?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -420,6 +419,12 @@ impl Backend for MacBackend {
 
     fn pool_cleanup(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
         detach_and_clear(slot_mount, true)
+    }
+
+    fn clone_bytes(&self, repo: &Repo, name: &str, _mount: &Path) -> u64 {
+        fs::metadata(clone_image(repo, name))
+            .map(|metadata| metadata.blocks().saturating_mul(512))
+            .unwrap_or(0)
     }
 
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {

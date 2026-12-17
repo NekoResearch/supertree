@@ -243,15 +243,19 @@ pub fn settle_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()>
     backend.trash_settle(repo, Path::new(&data.hidden), data.force)
 }
 
-pub fn gc(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
+pub fn maintain(repo: &Repo, backend: &dyn Backend, keep_days: u32) -> Res<(u32, u32)> {
     repo.ensure_state()?;
+    backend.ensure_volume(repo)?;
     let root = repo.trash_dir();
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(e) => return fail(format!("read {}: {e}", root.display())),
     };
+    let keep_secs = u64::from(keep_days).saturating_mul(86_400);
+    let now = now_unix();
     let mut checked = 0;
+    let mut purged = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -261,8 +265,25 @@ pub fn gc(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
         if let Err(error) = settle_entry(repo, backend, &path) {
             eprintln!("supertree: cannot settle {}: {error}", path.display());
         }
+        let expired = match TrashEntry::load(&path.join("entry")) {
+            Ok(data) => {
+                keep_days > 0
+                    && data.created_at > 0
+                    && now.saturating_sub(data.created_at) >= keep_secs
+            }
+            Err(_) => false,
+        };
+        if expired {
+            match purge_entry(repo, backend, &path) {
+                Ok(()) => purged += 1,
+                Err(error) => eprintln!(
+                    "supertree: cannot purge expired trash {}: {error}",
+                    path.display()
+                ),
+            }
+        }
     }
-    Ok(checked)
+    Ok((checked, purged))
 }
 
 fn purge_entry(repo: &Repo, backend: &dyn Backend, entry: &Path) -> Res<()> {

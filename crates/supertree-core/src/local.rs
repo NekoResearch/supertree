@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
@@ -40,4 +41,57 @@ pub fn copy_local_files(repo: &Repo, copy_paths: &[String], destination: &Path) 
         }
     }
     Ok(())
+}
+
+fn tool_available(name: &str) -> bool {
+    assert!(!name.is_empty());
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        let Ok(metadata) = fs::metadata(&candidate) else {
+            continue;
+        };
+        if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn detect_warm_steps(repo: &Repo) -> Vec<String> {
+    detect_warm_steps_with(&repo.main_root, &tool_available)
+}
+
+pub fn detect_warm_steps_with(root: &Path, available: &dyn Fn(&str) -> bool) -> Vec<String> {
+    assert!(root.is_absolute());
+    let has = |name: &str| root.join(name).is_file();
+    let package = has("package.json");
+    let mut steps = Vec::new();
+    if package && has("pnpm-lock.yaml") && available("pnpm") {
+        steps.push("pnpm install --frozen-lockfile".to_string());
+    } else if package && has("yarn.lock") && available("yarn") {
+        steps.push("yarn install --frozen-lockfile".to_string());
+    } else if package && has("package-lock.json") && available("npm") {
+        steps.push("npm ci".to_string());
+    } else if package && (has("bun.lock") || has("bun.lockb")) && available("bun") {
+        steps.push("bun install --frozen-lockfile".to_string());
+    }
+    if has("uv.lock") && available("uv") {
+        steps.push("uv sync --frozen".to_string());
+    } else if has("poetry.lock") && available("poetry") {
+        steps.push("poetry install".to_string());
+    }
+    if has("Gemfile.lock") && available("bundle") {
+        steps.push("bundle install".to_string());
+    }
+    if has("go.mod") && has("go.sum") && available("go") {
+        steps.push("go mod download".to_string());
+    }
+    if has("composer.lock") && available("composer") {
+        steps.push("composer install --no-interaction".to_string());
+    }
+    assert!(steps.len() <= 8);
+    steps
 }

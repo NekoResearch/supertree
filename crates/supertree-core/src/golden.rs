@@ -7,7 +7,8 @@ use crate::backend::Backend;
 use crate::git;
 use crate::local;
 use crate::model::{
-    Config, GoldenMeta, validate_copy_paths, validate_pool_depth, validate_warm_steps,
+    Config, GoldenMeta, TRASH_KEEP_DAYS_DEFAULT, validate_copy_paths, validate_pool_depth,
+    validate_trash_keep_days, validate_warm_steps,
 };
 use crate::pool;
 use crate::repo::Repo;
@@ -20,6 +21,8 @@ pub struct BuildOptions {
     pub pool_depth: Option<u32>,
     pub warm_steps: Option<Vec<String>>,
     pub copy_paths: Option<Vec<String>>,
+    pub trash_keep_days: Option<u32>,
+    pub no_detect: bool,
 }
 
 pub fn init(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
@@ -68,16 +71,32 @@ fn init_config(repo: &Repo, opts: BuildOptions) -> Res<Config> {
     validate_line(&image_size, "image size")?;
     let pool_depth = opts.pool_depth.unwrap_or(1);
     validate_pool_depth(pool_depth)?;
-    let warm_steps = opts.warm_steps.unwrap_or_default();
+    let warm_steps = match opts.warm_steps {
+        Some(steps) => steps,
+        None => {
+            if opts.no_detect {
+                Vec::new()
+            } else {
+                let detected = local::detect_warm_steps(repo);
+                if !detected.is_empty() {
+                    eprintln!("supertree: detected warm steps: {}", detected.join("; "));
+                }
+                detected
+            }
+        }
+    };
     validate_warm_steps(&warm_steps)?;
     let copy_paths = opts.copy_paths.unwrap_or_default();
     validate_copy_paths(&copy_paths)?;
+    let trash_keep_days = opts.trash_keep_days.unwrap_or(TRASH_KEEP_DAYS_DEFAULT);
+    validate_trash_keep_days(trash_keep_days)?;
     Ok(Config {
         base,
         image_size,
         pool_depth,
         warm_steps,
         copy_paths,
+        trash_keep_days,
     })
 }
 
@@ -128,6 +147,10 @@ fn apply_overrides(repo: &Repo, config: &mut Config, opts: BuildOptions) -> Res<
     if let Some(copy_paths) = opts.copy_paths {
         validate_copy_paths(&copy_paths)?;
         config.copy_paths = copy_paths;
+    }
+    if let Some(days) = opts.trash_keep_days {
+        validate_trash_keep_days(days)?;
+        config.trash_keep_days = days;
     }
     Ok(())
 }

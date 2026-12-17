@@ -1,10 +1,14 @@
 use std::path::Path;
 
-use crate::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write, validate_line};
+use crate::util::{
+    Res, fail, kv_one, kv_optional_u32, kv_read, kv_u32, kv_u64, kv_write, validate_line,
+};
 
 pub const POOL_DEPTH_MAX: u32 = 16;
 pub const WARM_STEPS_MAX: usize = 64;
 pub const COPY_PATHS_MAX: usize = 64;
+pub const TRASH_KEEP_DAYS_DEFAULT: u32 = 7;
+pub const TRASH_KEEP_DAYS_MAX: u32 = 3650;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -13,6 +17,7 @@ pub struct Config {
     pub pool_depth: u32,
     pub warm_steps: Vec<String>,
     pub copy_paths: Vec<String>,
+    pub trash_keep_days: u32,
 }
 
 impl Config {
@@ -35,12 +40,15 @@ impl Config {
             .map(|(_, value)| value.clone())
             .collect();
         validate_copy_paths(&copy_paths)?;
+        let trash_keep_days = kv_optional_u32(&pairs, "trash_keep_days", TRASH_KEEP_DAYS_DEFAULT)?;
+        validate_trash_keep_days(trash_keep_days)?;
         Ok(Self {
             base,
             image_size,
             pool_depth,
             warm_steps,
             copy_paths,
+            trash_keep_days,
         })
     }
 
@@ -49,10 +57,12 @@ impl Config {
         validate_pool_depth(self.pool_depth)?;
         validate_warm_steps(&self.warm_steps)?;
         validate_copy_paths(&self.copy_paths)?;
+        validate_trash_keep_days(self.trash_keep_days)?;
         let mut pairs: Vec<(&str, String)> = vec![
             ("base", self.base.clone()),
             ("image_size", self.image_size.clone()),
             ("pool", self.pool_depth.to_string()),
+            ("trash_keep_days", self.trash_keep_days.to_string()),
         ];
         for step in &self.warm_steps {
             pairs.push(("warm", step.clone()));
@@ -77,6 +87,15 @@ pub fn validate_warm_steps(steps: &[String]) -> Res<()> {
     }
     for step in steps {
         validate_line(step, "warm step")?;
+    }
+    Ok(())
+}
+
+pub fn validate_trash_keep_days(days: u32) -> Res<()> {
+    if days > TRASH_KEEP_DAYS_MAX {
+        return fail(format!(
+            "trash keep days must be between 0 and {TRASH_KEEP_DAYS_MAX}"
+        ));
     }
     Ok(())
 }

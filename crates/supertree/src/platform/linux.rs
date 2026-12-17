@@ -7,7 +7,7 @@ use std::process::Command;
 use supertree_core::backend::Backend;
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
-use supertree_core::util::{Res, fail};
+use supertree_core::util::{Res, command_timeout, fail, run_command};
 
 const IMAGE_FILE: &str = "pool.btrfs";
 const GOLDEN_DIR: &str = ".supertree-golden";
@@ -43,8 +43,8 @@ fn find_tool(name: &str) -> Res<PathBuf> {
     ))
 }
 
-fn run(mut command: Command, what: &str) -> Res<String> {
-    let output = command.output().map_err(|e| format!("{what}: {e}"))?;
+fn run(command: Command, what: &str) -> Res<String> {
+    let output = run_command(command, what, command_timeout())?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -271,6 +271,32 @@ fn create_btrfs_image(repo: &Repo, image: &Path, size: u64) -> Res<()> {
         let _ = fs::remove_file(image);
     }
     result
+}
+
+fn tree_bytes(root: &Path) -> u64 {
+    assert!(root.is_absolute());
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0u32;
+    while let Some(path) = stack.pop() {
+        visited += 1;
+        if visited > 1_000_000 {
+            break;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if let Ok(entries) = fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
 }
 
 impl Backend for LinuxBackend {
@@ -529,6 +555,10 @@ impl Backend for LinuxBackend {
             subvolume_delete(slot_mount)?;
         }
         Ok(())
+    }
+
+    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
+        tree_bytes(mount)
     }
 
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {

@@ -56,24 +56,30 @@ that do not make a good directory name.
 
 ```text
 supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+              [--trash-keep-days <n>] [--no-detect]
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
+supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
 supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+                 [--trash-keep-days <n>]
 supertree gc
 supertree deinit
 ```
 
 - `init`: create golden generation 1. `--base` defaults to `origin/HEAD`, then `main`,
   `master`, or the current branch. `--warm` runs once in order inside the golden
-  worktree; repeat the flag for multiple commands. `--pool` is the number of warm clones
-  kept ready ahead (1 to 16, default 1). `--size` is the sparse image maximum (default
-  `300G`). `--copy` lists relative local file or symlink paths copied fresh from the main
-  checkout into new clones.
+  worktree; repeat the flag for multiple commands. Without `--warm`, common lockfiles and
+  installed package managers (pnpm, yarn, npm, bun, uv, poetry, bundle, go, composer) are
+  detected and their install step runs automatically; `--no-detect` disables detection.
+  `--pool` is the number of warm clones kept ready ahead (1 to 16, default 1). `--size`
+  is the sparse image maximum (default `300G`). `--copy` lists relative local file or
+  symlink paths copied fresh from the main checkout into new clones.
+  `--trash-keep-days` controls trash expiry (default 7, `0` keeps forever).
 - `new <branch>`: create a new branch at the golden commit and a worktree for it. `--base
   <ref>` starts from another commit. `--existing` checks out an existing branch not active
   in another worktree. Each clone is named after the branch unless `--name` is given.
@@ -82,6 +88,8 @@ supertree deinit
 - `fork <source> <branch>`: create a clone and new branch from another mounted clone's
   live state, including its commits, index, ignored files, and uncommitted changes.
 - `ls`: table of clones with name, branch, mounted/detached state, and path.
+- `du`: per-clone storage usage and total (allocated image bytes on macOS, apparent
+  worktree bytes on Linux).
 - `rm <name>`: removes a clean clone into retained trash. Refuses if the clone is
   unmounted or has uncommitted changes unless `--force`. The worktree disappears
   immediately; `--delete-branch` also deletes the branch with `git branch -d` and warns
@@ -95,7 +103,8 @@ supertree deinit
 - `refresh`: rebuild the golden storage from the stored config, rerun all warm commands,
   swap generations, and replace pool entries. Existing clones are untouched. Run it after
   the base branch moves if new worktrees should start from the new commit.
-- `gc`: retry background settle (macOS detach) for busy trash entries.
+- `gc`: settle/retry trash, purge trash older than `trash_keep_days`, clean interrupted
+  new/fork leftovers and stale pool slots, and retry busy macOS detach.
 - `deinit`: remove state, pool entries, and the empty clone root. Refuses while clones or
   retained trash entries exist; run `supertree trash empty` first.
 
@@ -163,10 +172,11 @@ supertree deinit
 
 - macOS and Linux only; no Windows backend.
 - New branches and `--existing` branches only; no detached HEAD checkout.
-- Warm steps rerun fully on `refresh`; no automatic toolchain detection or incremental
-  warm hashing.
+- Warm steps rerun fully on `refresh`; init auto-detects common lockfiles, but there is no
+  incremental warm hash skipping yet.
 - `--copy` handles files and symlinks, not directories or globs.
-- Trash does not auto-expire; run `supertree trash empty`.
+- Trash expires only when `supertree gc` runs; run `supertree trash empty` for immediate
+  cleanup.
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.
-- No checkpoints, disk usage reporting, TUI, desktop app, or agent harness setup.
+- No checkpoints, TUI, desktop app, or agent harness setup beyond this skill.
 - A crash during `new` can leave partial state requiring manual cleanup.

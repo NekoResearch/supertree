@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::backend::Backend;
 use crate::git;
 use crate::local;
+use crate::lock::FileLock;
 use crate::model::{CloneMeta, Config, GoldenMeta};
 use crate::pool;
 use crate::repo::{Repo, sanitize_name, validate_name};
@@ -30,6 +31,7 @@ struct PreparedClone {
     target_commit: String,
     needs_reset: bool,
     copy_paths: Vec<String>,
+    _creating_lock: FileLock,
 }
 
 struct PreparedFork {
@@ -38,6 +40,7 @@ struct PreparedFork {
     branch_head: String,
     source_commit: String,
     source_generation: u32,
+    _creating_lock: FileLock,
 }
 
 pub fn new_clone(
@@ -163,6 +166,7 @@ fn prepare_clone(
     let result = (|| -> Res<PreparedClone> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
+        let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
         let snapshot = repo.golden_gen_dir(generation).join("index");
         fs::copy(&snapshot, state_clone.join("index"))
             .map_err(|e| format!("copy index snapshot: {e}"))?;
@@ -178,6 +182,7 @@ fn prepare_clone(
             needs_reset: target_commit != golden.commit,
             target_commit,
             copy_paths: config.copy_paths.clone(),
+            _creating_lock: creating_lock,
         })
     })();
     if result.is_err() {
@@ -396,6 +401,7 @@ fn prepare_fork(
     let result = (|| -> Res<PreparedFork> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
+        let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
         fs::copy(&source_index, state_clone.join("index"))
             .map_err(|e| format!("copy source index: {e}"))?;
         backend.clone_fork(repo, source_name, &source_mount, name, mount)?;
@@ -405,6 +411,7 @@ fn prepare_fork(
             branch_head: branch_head.clone(),
             source_commit: source_meta.commit.clone(),
             source_generation: source_meta.generation,
+            _creating_lock: creating_lock,
         })
     })();
     if result.is_err() {
@@ -498,6 +505,77 @@ pub fn print_list(infos: &[CloneInfo]) {
     }
 }
 
+pub struct UsageInfo {
+    pub name: String,
+    pub branch: String,
+    pub bytes: u64,
+    pub mounted: bool,
+    pub path: String,
+}
+
+pub fn usage(repo: &Repo, backend: &dyn Backend) -> Res<Vec<UsageInfo>> {
+    let infos = list(repo, backend)?;
+    let mut usage = Vec::with_capacity(infos.len());
+    for info in infos {
+        let mount = Path::new(&info.meta.mount);
+        usage.push(UsageInfo {
+            bytes: backend.clone_bytes(repo, &info.meta.name, mount),
+            name: info.meta.name.clone(),
+            branch: info.meta.branch.clone(),
+            mounted: info.mounted,
+            path: info.meta.path.clone(),
+        });
+    }
+    Ok(usage)
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes;
+    let mut unit = 0u8;
+    while value >= 1024 && unit < 4 {
+        value /= 1024;
+        unit += 1;
+    }
+    format!("{value} {}", UNITS[usize::from(unit)])
+}
+
+pub fn print_usage(usage: &[UsageInfo]) {
+    let name_width = usage
+        .iter()
+        .map(|item| item.name.len())
+        .chain(std::iter::once(4))
+        .max()
+        .unwrap_or(4);
+    let branch_width = usage
+        .iter()
+        .map(|item| item.branch.len())
+        .chain(std::iter::once(6))
+        .max()
+        .unwrap_or(6);
+    let size_width = usage
+        .iter()
+        .map(|item| human_bytes(item.bytes).len())
+        .chain(std::iter::once(7))
+        .max()
+        .unwrap_or(7);
+    println!(
+        "{:name_width$}  {:branch_width$}  {:size_width$}  {:<8}  PATH",
+        "NAME", "BRANCH", "STORAGE", "STATE"
+    );
+    let mut total = 0u64;
+    for item in usage {
+        total = total.saturating_add(item.bytes);
+        let size = human_bytes(item.bytes);
+        let state = if item.mounted { "mounted" } else { "detached" };
+        println!(
+            "{:name_width$}  {:branch_width$}  {:size_width$}  {:<8}  {}",
+            item.name, item.branch, size, state, item.path
+        );
+    }
+    println!("total: {}", human_bytes(total));
+}
+
 pub fn mount(repo: &Repo, backend: &dyn Backend, name: Option<&str>) -> Res<()> {
     backend.ensure_volume(repo)?;
     let names: Vec<String> = match name {
@@ -519,4 +597,86 @@ fn mount_one(repo: &Repo, backend: &dyn Backend, name: &str) -> Res<()> {
         .map_err(|_| format!("no clone named `{name}`"))?;
     let mount_path = PathBuf::from(&meta.mount);
     backend.clone_mount(repo, name, &mount_path)
+}
+
+fn creating_in_progress(state_clone: &Path) -> Res<bool> {
+    let lock_path = state_clone.join("creating.lock");
+    if !lock_path.exists() {
+        return Ok(false);
+    }
+    let held = FileLock::try_acquire_existing_wait(&lock_path, 0)?;
+    Ok(held.is_none())
+}
+
+pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
+    repo.ensure_state()?;
+    let _repo_lock = repo.lock()?;
+    backend.ensure_volume(repo)?;
+    let mut cleaned = 0;
+    let clones_dir = repo.clones_dir();
+    if let Ok(entries) = fs::read_dir(&clones_dir) {
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || path.join("meta").is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if validate_name(&name).is_ok() {
+                names.push(name);
+            }
+        }
+        for name in names {
+            let state_clone = repo.clone_dir(&name);
+            if !state_clone.is_dir() || creating_in_progress(&state_clone)? {
+                continue;
+            }
+            let wt = repo.clone_worktree(&name);
+            let mount = repo.clone_mount(&name);
+            let _ = git::drop_admin(&repo.common_dir, &repo.admin_name(&name), &wt);
+            let _ = backend.clone_abort(repo, &name, &mount, true);
+            let _ = fs::remove_dir_all(&state_clone);
+            cleaned += 1;
+        }
+    }
+    let worktrees = repo.common_dir.join("worktrees");
+    if let Ok(entries) = fs::read_dir(&worktrees) {
+        let mut admin_paths = Vec::new();
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                admin_paths.push(entry.path());
+            }
+        }
+        for admin in admin_paths {
+            let admin_name = admin
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let Some(clone_name) = admin_name.strip_prefix("supertree-") else {
+                continue;
+            };
+            if validate_name(clone_name).is_err() {
+                continue;
+            }
+            let state_clone = repo.clone_dir(clone_name);
+            if state_clone.join("meta").is_file() {
+                continue;
+            }
+            if state_clone.is_dir() && creating_in_progress(&state_clone)? {
+                continue;
+            }
+            let wt = repo.clone_worktree(clone_name);
+            if !git::admin_matches(&admin, &wt) {
+                continue;
+            }
+            let ours = git::admin_gitdir(&admin)
+                .is_some_and(|gitdir| gitdir.starts_with(&repo.clone_root));
+            if ours {
+                fs::remove_dir_all(&admin)
+                    .map_err(|e| format!("remove {}: {e}", admin.display()))?;
+                cleaned += 1;
+            }
+        }
+    }
+    Ok(cleaned)
 }

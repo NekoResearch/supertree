@@ -6,13 +6,14 @@ use std::process::Command;
 
 use supertree_core::backend::Backend;
 use supertree_core::clone;
+use supertree_core::gc;
 use supertree_core::git;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::lock::FileLock;
 use supertree_core::model::{
     CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, validate_copy_paths, validate_pool_depth,
-    validate_warm_steps,
+    validate_trash_keep_days, validate_warm_steps,
 };
 use supertree_core::pool;
 use supertree_core::repo::{Repo, sanitize_name, validate_name};
@@ -187,6 +188,31 @@ impl SimBackend {
             .join(".sim-golden")
             .join(format!("gen-{generation}"))
     }
+}
+
+fn tree_bytes(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0u32;
+    while let Some(path) = stack.pop() {
+        visited += 1;
+        if visited > 10_000 {
+            break;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            if let Ok(entries) = fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    stack.push(entry.path());
+                }
+            }
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
 }
 
 fn remove_dir_if_exists(path: &Path) -> Res<()> {
@@ -378,6 +404,10 @@ impl Backend for SimBackend {
         remove_dir_if_exists(slot_mount)
     }
 
+    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
+        tree_bytes(mount)
+    }
+
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
         let entries = match fs::read_dir(&repo.clone_root) {
             Ok(entries) => entries,
@@ -423,6 +453,8 @@ fn init_sim(repo: &Repo, pool_depth: u32) {
             pool_depth: Some(pool_depth),
             warm_steps: Some(vec![WARM.to_string()]),
             copy_paths: None,
+            trash_keep_days: None,
+            no_detect: false,
         },
     )
     .unwrap();
@@ -553,12 +585,18 @@ fn config_and_meta_roundtrip_property() {
             let candidate = rng.pick(&[".env", ".env.local", "secrets/token", "config/local=dev"]);
             copy_paths.push(format!("{candidate}.{index}"));
         }
+        let trash_keep_days = if rng.below(4) == 0 {
+            0
+        } else {
+            (rng.below(3650) + 1) as u32
+        };
         let config = Config {
             base,
             image_size,
             pool_depth,
             warm_steps,
             copy_paths,
+            trash_keep_days,
         };
         let config_path = root.at(&[&format!("config-{iteration}")]);
         config.save(&config_path).unwrap();
@@ -568,6 +606,7 @@ fn config_and_meta_roundtrip_property() {
         assert_eq!(loaded.pool_depth, config.pool_depth);
         assert_eq!(loaded.warm_steps, config.warm_steps);
         assert_eq!(loaded.copy_paths, config.copy_paths);
+        assert_eq!(loaded.trash_keep_days, config.trash_keep_days);
 
         let generation = (rng.below(1000) + 1) as u32;
         let commit = format!("{:040x}", rng.next());
@@ -672,6 +711,9 @@ fn kv_rejects_unsafe_values_and_roundtrips() {
     assert!(validate_copy_paths(&["a/./b".to_string()]).is_err());
     assert!(validate_copy_paths(&["".to_string()]).is_err());
     assert!(validate_copy_paths(&vec![".env".to_string(); 65]).is_err());
+    assert!(validate_trash_keep_days(0).is_ok());
+    assert!(validate_trash_keep_days(3650).is_ok());
+    assert!(validate_trash_keep_days(3651).is_err());
 }
 
 #[test]
@@ -758,7 +800,7 @@ fn stateful_operations_preserve_invariants() {
                 golden::refresh(&repo, &backend, BuildOptions::default()).unwrap();
             } else {
                 pool::refill_try(&repo, &backend).unwrap();
-                let _ = trash::gc(&repo, &backend).unwrap();
+                let _ = gc::run(&repo, &backend).unwrap();
             }
             assert_invariants(&repo, &backend);
             let listed: Vec<String> = clone::list(&repo, &backend)
@@ -1237,4 +1279,214 @@ fn fork_preserves_commits_and_uncommitted_changes() {
     trash::remove(&repo, &backend, &tasks, "fork-branch", true, false).unwrap();
     trash::empty(&repo, &backend).unwrap();
     golden::deinit(&repo, &backend).unwrap();
+}
+
+#[test]
+fn command_runner_enforces_timeout_and_captures_output() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+    let ok = {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf out; printf err >&2"]);
+        supertree_core::util::run_command(command, "test command", Duration::from_secs(2)).unwrap()
+    };
+    assert!(ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok.stdout), "out");
+    assert_eq!(String::from_utf8_lossy(&ok.stderr), "err");
+    let failed = {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf problem >&2; exit 3"]);
+        supertree_core::util::run_command(command, "failing command", Duration::from_secs(2))
+            .unwrap()
+    };
+    assert!(!failed.status.success());
+    assert_eq!(String::from_utf8_lossy(&failed.stderr), "problem");
+    let started = Instant::now();
+    let mut slow = Command::new("/bin/sh");
+    slow.args(["-c", "(sleep 5) & wait"]);
+    let error = supertree_core::util::run_command(slow, "slow command", Duration::from_millis(120))
+        .err()
+        .expect("timeout expected");
+    assert!(error.contains("timed out"), "unexpected error: {error}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let mut big = Command::new("/bin/sh");
+    big.args(["-c", "yes x | head -c 1000000"]);
+    let result =
+        supertree_core::util::run_command(big, "large output", Duration::from_secs(2)).unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout.len(), 1_000_000);
+}
+
+#[test]
+fn gc_purges_expired_trash_and_cleans_stale_clone_artifacts() {
+    let root = TempRoot::new("gc");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    clone::new_clone(&repo, &backend, &tasks, "recent", None).unwrap();
+    trash::remove(&repo, &backend, &tasks, "recent", false, false).unwrap();
+    clone::new_clone(&repo, &backend, &tasks, "old", None).unwrap();
+    trash::remove(&repo, &backend, &tasks, "old", false, false).unwrap();
+    let items = trash::list(&repo).unwrap();
+    assert_eq!(items.len(), 2);
+    let old_id = items
+        .iter()
+        .find(|item| item.entry.name == "old")
+        .unwrap()
+        .id
+        .clone();
+    let old_path = repo.trash_dir().join(&old_id).join("entry");
+    let mut data = TrashEntry::load(&old_path).unwrap();
+    data.created_at = 1;
+    data.save(&old_path).unwrap();
+
+    let golden_dir = repo.clone_root.join(".sim-golden/gen-1");
+    let ghost_state = repo.clone_dir("ghost");
+    fs::create_dir_all(&ghost_state).unwrap();
+    fs::write(ghost_state.join("creating.lock"), b"").unwrap();
+    copy_tree(&golden_dir, &repo.clone_mount("ghost")).unwrap();
+    let ghost_wt = repo.clone_worktree("ghost");
+    let golden_index = repo.golden_gen_dir(1).join("index");
+    git::register_worktree(
+        &repo.common_dir,
+        &repo.admin_name("ghost"),
+        &ghost_wt,
+        "ref: refs/heads/ghost
+",
+        &golden_index,
+        "test",
+    )
+    .unwrap();
+    let active_state = repo.clone_dir("active");
+    fs::create_dir_all(&active_state).unwrap();
+    let active_lock = FileLock::acquire(&active_state.join("creating.lock")).unwrap();
+    git::register_worktree(
+        &repo.common_dir,
+        &repo.admin_name("active"),
+        &repo.clone_worktree("active"),
+        "ref: refs/heads/active
+",
+        &golden_index,
+        "test",
+    )
+    .unwrap();
+    fs::create_dir_all(repo.pool_slot_dir(1)).unwrap();
+    let marker = repo.pool_slot_dir(1).join("claiming");
+    fs::write(&marker, b"1").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(1200);
+    let marker_file = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+    marker_file.set_modified(old_time).unwrap();
+
+    let report = gc::run(&repo, &backend).unwrap();
+    assert_eq!(report.trash_checked, 2);
+    assert_eq!(report.trash_purged, 1);
+    assert_eq!(report.stale_clones, 1);
+    assert_eq!(report.stale_pool_slots, 1);
+    let remaining = trash::list(&repo).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].entry.name, "recent");
+    assert!(!ghost_state.exists());
+    assert!(!repo.admin_dir(&repo.admin_name("ghost")).exists());
+    assert!(!repo.clone_mount("ghost").exists());
+    assert!(repo.admin_dir(&repo.admin_name("active")).exists());
+    assert!(!repo.pool_slot_dir(1).exists());
+    drop(active_lock);
+    let report = gc::run(&repo, &backend).unwrap();
+    assert_eq!(report.stale_clones, 1);
+    assert!(!active_state.exists());
+    assert!(trash::restore(&repo, &backend, "recent").is_ok());
+    trash::empty(&repo, &backend).unwrap();
+    assert!(trash::list(&repo).unwrap().is_empty());
+}
+
+#[test]
+fn toolchain_detection_property() {
+    let root = TempRoot::new("detect");
+    let dir = root.at(&["repo"]);
+    fs::create_dir_all(&dir).unwrap();
+    let mut rng = Rng(0xfeed_face_cafe_beef);
+    for iteration in 0..40u32 {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let package = rng.below(2) == 0;
+        let pnpm = rng.below(2) == 0;
+        let yarn = rng.below(2) == 0;
+        let npm = rng.below(2) == 0;
+        let bun = rng.below(2) == 0;
+        let uv = rng.below(2) == 0;
+        let poetry = rng.below(2) == 0;
+        let bundle = rng.below(2) == 0;
+        let go = rng.below(2) == 0;
+        let composer = rng.below(2) == 0;
+        if package {
+            fs::write(dir.join("package.json"), "{}\n").unwrap();
+        }
+        if pnpm {
+            fs::write(dir.join("pnpm-lock.yaml"), "\n").unwrap();
+        }
+        if yarn {
+            fs::write(dir.join("yarn.lock"), "\n").unwrap();
+        }
+        if npm {
+            fs::write(dir.join("package-lock.json"), "{}\n").unwrap();
+        }
+        if bun {
+            fs::write(dir.join("bun.lock"), "\n").unwrap();
+        }
+        if uv {
+            fs::write(dir.join("uv.lock"), "\n").unwrap();
+        }
+        if poetry {
+            fs::write(dir.join("poetry.lock"), "\n").unwrap();
+        }
+        if bundle {
+            fs::write(dir.join("Gemfile.lock"), "\n").unwrap();
+        }
+        if go {
+            fs::write(dir.join("go.mod"), "module x\n").unwrap();
+            fs::write(dir.join("go.sum"), "\n").unwrap();
+        }
+        if composer {
+            fs::write(dir.join("composer.lock"), "{}\n").unwrap();
+        }
+        let tool_on = |tool: &str| -> bool {
+            match tool {
+                "pnpm" => pnpm && iteration % 3 != 0,
+                "yarn" => yarn && iteration % 2 == 0,
+                "npm" => npm,
+                "bun" => bun,
+                "uv" => uv && iteration % 5 != 0,
+                "poetry" => poetry,
+                "bundle" => bundle,
+                "go" => go,
+                "composer" => composer,
+                _ => false,
+            }
+        };
+        let detected = supertree_core::local::detect_warm_steps_with(&dir, &tool_on);
+        let js_detected = detected.iter().any(|cmd| {
+            cmd.starts_with("pnpm ")
+                || cmd.starts_with("yarn ")
+                || cmd == "npm ci"
+                || cmd.starts_with("bun ")
+        });
+        if js_detected {
+            assert!(package && (pnpm || yarn || npm || bun));
+        }
+        if detected.iter().any(|cmd| cmd.starts_with("uv ")) {
+            assert!(uv && iteration % 5 != 0);
+        }
+        if detected.iter().any(|cmd| cmd.starts_with("poetry ")) {
+            assert!(poetry);
+        }
+        let pnpm_ok = package && pnpm && iteration % 3 != 0;
+        let yarn_ok = package && yarn && iteration % 2 == 0;
+        let npm_ok = package && npm;
+        let bun_ok = package && bun;
+        let expected_js = pnpm_ok || yarn_ok || npm_ok || bun_ok;
+        assert_eq!(js_detected, expected_js, "iteration {iteration}");
+        assert!(detected.len() <= 8);
+        assert!(detected.iter().all(|cmd| !cmd.contains('\n')));
+    }
 }

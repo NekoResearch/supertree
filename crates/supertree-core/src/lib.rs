@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod clone;
+pub mod gc;
 pub mod git;
 pub mod golden;
 pub mod local;

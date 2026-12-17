@@ -2,17 +2,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::util::{Res, fail, write_atomic};
+use crate::util::{CommandResult, Res, command_timeout, fail, run_command, write_atomic};
+
+fn git_output(dir: &Path, args: &[&str], what: &str) -> Res<CommandResult> {
+    assert!(dir.is_absolute());
+    assert!(!what.is_empty());
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    run_command(command, what, command_timeout())
+}
 
 pub fn run(dir: &Path, args: &[&str]) -> Res<String> {
     assert!(dir.is_absolute());
     assert!(!args.is_empty());
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("run git {}: {e}", args.join(" ")))?;
+    let output = git_output(dir, args, &format!("git {}", args.join(" ")))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -40,17 +43,16 @@ pub fn verify_commit(main_root: &Path, rev: &str) -> Res<String> {
     if rev.is_empty() || rev.starts_with('-') {
         return fail(format!("invalid base `{rev}`"));
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(main_root)
-        .args([
+    let output = git_output(
+        main_root,
+        &[
             "rev-parse",
             "--verify",
             "--quiet",
             &format!("{rev}^{{commit}}"),
-        ])
-        .output()
-        .map_err(|e| format!("run git rev-parse: {e}"))?;
+        ],
+        "git rev-parse",
+    )?;
     if !output.status.success() {
         return fail(format!("base `{rev}` is not a commit"));
     }
@@ -85,13 +87,13 @@ pub fn default_base(main_root: &Path) -> Res<String> {
 pub fn ref_exists(repo: &Path, full_ref: &str) -> bool {
     assert!(repo.is_absolute());
     assert!(full_ref.starts_with("refs/"));
-    Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["show-ref", "--verify", "--quiet", full_ref])
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    git_output(
+        repo,
+        &["show-ref", "--verify", "--quiet", full_ref],
+        "git show-ref",
+    )
+    .map(|output| output.status.success())
+    .unwrap_or(false)
 }
 
 pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
@@ -103,12 +105,11 @@ pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
     }
     let refname = format!("refs/heads/{branch}");
     let zero = "0".repeat(commit.len());
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(main_root)
-        .args(["update-ref", &refname, commit, &zero])
-        .output()
-        .map_err(|e| format!("run git update-ref: {e}"))?;
+    let output = git_output(
+        main_root,
+        &["update-ref", &refname, commit, &zero],
+        "git update-ref",
+    )?;
     if output.status.success() {
         return Ok(());
     }
@@ -124,26 +125,26 @@ pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
 
 pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) {
     let refname = format!("refs/heads/{branch}");
-    let _ = Command::new("git")
-        .arg("-C")
-        .arg(main_root)
-        .args(["update-ref", "-d", &refname, commit])
-        .output();
+    let _ = git_output(
+        main_root,
+        &["update-ref", "-d", &refname, commit],
+        "git update-ref -d",
+    );
 }
 
 pub fn branch_head(main_root: &Path, branch: &str) -> Option<String> {
     assert!(main_root.is_absolute());
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(main_root)
-        .args([
+    let output = git_output(
+        main_root,
+        &[
             "rev-parse",
             "--verify",
             "--quiet",
             &format!("refs/heads/{branch}"),
-        ])
-        .output()
-        .ok()?;
+        ],
+        "git rev-parse branch",
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -186,12 +187,7 @@ pub fn worktree_add_detached(main_root: &Path, wt: &Path, rev: &str) -> Res<()> 
 
 pub fn refresh_index(wt: &Path) -> Res<()> {
     assert!(wt.is_absolute());
-    let _ = Command::new("git")
-        .arg("-C")
-        .arg(wt)
-        .args(["update-index", "-q", "--refresh"])
-        .output()
-        .map_err(|e| format!("run git update-index: {e}"))?;
+    git_output(wt, &["update-index", "-q", "--refresh"], "git update-index")?;
     Ok(())
 }
 
@@ -211,12 +207,7 @@ pub fn reset_hard(wt: &Path, commit: &str) -> Res<()> {
 
 pub fn status_porcelain(wt: &Path) -> Res<String> {
     assert!(wt.is_absolute());
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(wt)
-        .args(["status", "--porcelain"])
-        .output()
-        .map_err(|e| format!("run git status: {e}"))?;
+    let output = git_output(wt, &["status", "--porcelain"], "git status")?;
     if !output.status.success() {
         return fail(format!(
             "git status in {}: {}",

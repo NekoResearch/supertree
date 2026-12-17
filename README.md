@@ -49,25 +49,32 @@ cd "$wt"
 
 ```
 supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+              [--trash-keep-days <n>] [--no-detect]
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
+supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
 supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
+                 [--trash-keep-days <n>]
 supertree gc
 supertree deinit
 ```
 
 - `init` builds golden generation 1: detached worktree at the base branch inside new
   copy-on-write storage, copies configured local `--copy` files if present, then runs
-  each `--warm` command in order. Without `--base`, the base is `origin/HEAD` if present,
-  else `main`, `master`, or the current branch. `--pool` is the number of warm clones kept
-  ahead, 1 to 16, default 1. `--size` defaults to `300G`. `--copy` accepts repeatable
-  relative file or symlink paths (for example `.env.local`) and copies their current main
-  checkout contents into the golden worktree and fresh into every new clone.
+  each `--warm` command in order. Without `--warm`, supertree detects common lockfiles
+  and installed package managers (`pnpm`, `yarn`, `npm`, `bun`, `uv`, `poetry`, `bundle`,
+  `go`, `composer`) and adds their install step; pass `--no-detect` to disable that.
+  Without `--base`, the base is `origin/HEAD` if present, else `main`, `master`, or the
+  current branch. `--pool` is the number of warm clones kept ahead, 1 to 16, default 1.
+  `--size` defaults to `300G`. `--copy` accepts repeatable relative file or symlink paths
+  (for example `.env.local`) and copies their current main checkout contents into the
+  golden worktree and fresh into every new clone. `--trash-keep-days` sets trash expiry
+  in days, default 7, `0` keeps trash forever.
 - `new <branch>` creates a new branch at the golden commit (fails if it exists) and a
   clone named after the branch, or `--name`. `--base <ref>` starts the new branch at
   another commit. `--existing` checks out an existing branch that is not already checked
@@ -79,13 +86,19 @@ supertree deinit
   storage, preserving its commits, staged index, ignored files, and uncommitted changes.
   The source clone must be mounted. `--name` overrides the clone directory name.
 - `ls` lists clones with branch, mount state, and worktree path.
+- `du` reports storage bytes per clone and a total. On macOS it uses the clone image's
+  allocated blocks; on Linux it reports the apparent size of the clone worktree. Trash and
+  golden/pool storage are not included.
 - `rm <name>` refuses if the clone is unmounted or has uncommitted changes, unless
   `--force`. It moves the clone storage, state, and Git admin registration into retained
   trash and returns immediately; `--delete-branch` also runs `git branch -d`. Trashed
   clones can be restored later.
 - `trash` lists retained clones with id, name, and original path. `trash empty` purges
-  all trash entries and frees their storage. `gc` retries background settle (macOS
-  detach) for busy trash entries.
+  all trash entries and frees their storage. `gc` keeps trash tidy: it retries background
+  settle (macOS detach), purges entries older than `trash_keep_days`, cleans interrupted
+  `new`/`fork` leftovers (stale clone state, orphan admin registrations, mounts) and stale
+  pool slots (old claiming markers or incomplete refills older than 10 minutes), while
+  leaving active creates and active claims alone.
 - `restore <name|id>` restores a trashed clone, its worktree registration, and its branch
   if it was deleted. Uncommitted changes and dirty index state from before removal are
   preserved. If multiple trashed clones share a name, pass the id from `supertree trash`.
@@ -114,7 +127,7 @@ Linux: <repo>/.git/supertree/pool.btrfs is mounted once at <repo>.supertree;
 Clones are locked Git worktrees (`git worktree list` shows `locked`) so `git worktree
 remove` cannot bypass supertree's storage handling.
 
-## Measured (macOS backend, unchanged in 0.3)
+## Measured (macOS backend, unchanged in 0.4)
 
 Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS, 5000 tracked files + 20000 ignored files.
 clove v0.1.22 (`c088e9d5`) `bench_new` release example, in-process timings. supertree CLI
@@ -146,6 +159,8 @@ cargo test --release
   refresh preservation, background task lock/volume races, and volume ensure on force rm
   and mount.
 - `platform/linux.rs` unit property tests for image size parsing.
+- Core properties also cover bounded subprocess timeouts, GC expiry/stale artifact
+  cleanup, toolchain detection, and command output capture.
 
 Linux in Docker (privileged for btrfs loop mounts):
 
@@ -171,19 +186,24 @@ mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/
 
 Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
 
-## Limitations in 0.3
+## Stability
+
+See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
+
+## Limitations in 0.4
 
 - Linux needs `btrfs-progs` plus permission to mount the per-repo btrfs image once
   (root, fstab, or `sudo -n`). There is no unprivileged ext4 fallback.
 - macOS 26 ASIF images are not used; macOS uses classic sparseimages.
+- Disk usage is approximate and backend-specific (`du` above).
 - `--existing` cannot check out a branch already active in another worktree; detached
   clones are not supported.
-- Warm commands rerun in full on `refresh`; no automatic toolchain detection or
-  incremental warm input hashing.
+- Warm commands rerun in full on `refresh`; auto-detection exists only at `init`, and
+  there is no incremental warm input hashing yet.
 - `--copy` handles files and symlinks only, not directories or glob patterns.
-- Trash entries do not auto-expire; run `supertree trash empty` to purge them.
+- Trash auto-expires only when `supertree gc` runs; there is no background service yet.
 - Fork requires the source clone to be mounted.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
-- No checkpoints, disk usage reporting, TUI, desktop app, or agent harness setup.
-- A crash in the middle of `new` can leave partial state needing manual cleanup; there is
-  no automatic interrupted-create GC yet.
+- No checkpoints, TUI, desktop app, or agent harness setup.
+- `gc` cleans stale interrupted creates; orphan branches left by a crash before the
+  creating lock is removed are not deleted automatically.

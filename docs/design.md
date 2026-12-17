@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.3)
+## Layered architecture (0.4)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -115,6 +115,29 @@ Subvolume create, snapshot, rename, and delete work unprivileged when the filesy
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
 
+## Added in 0.4 (stability release)
+
+- Trash retention: `Config.trash_keep_days` defaults to 7 days (0 keeps forever, max
+  3650). `gc` settles and purges expired entries; explicit `trash empty` still works.
+- Maintenance GC (`gc::run`): besides trash settle/expiry, it cleans stale clone state
+  directories and mounts without metadata unless a `creating.lock` is held, removes
+  orphan `supertree-*` admin registrations whose state/meta is gone, and cleans stale
+  pool slots (invalid meta, claiming markers older than 600 seconds, or incomplete slots
+  older than 600 seconds) under repo and pool locks. Active creates hold `creating.lock`
+  during `new`/`fork` finish and are left alone.
+- Bounded command runner (`util::run_command`): every git, hdiutil, btrfs, mount, and
+  umount subprocess now runs with a timeout (default 120 seconds, override with
+  `SUPERTREE_COMMAND_TIMEOUT_SECS` from 1 to 3600) and capped stdout/stderr capture (8 MiB
+  each) drained by threads so pipes cannot deadlock. Warm user commands keep inherited
+  stdio and no imposed timeout.
+- `du` command: reports per-clone storage and total. macOS uses clone image allocated
+  blocks (`st_blocks * 512`); Linux walks the clone worktree for apparent bytes; sim
+  backend walks the directory.
+- Toolchain auto-detection at `init`: when `--warm` is omitted (and `--no-detect` is not
+  set), common lockfiles plus an installed package manager produce an install step for
+  pnpm, yarn, npm, bun, uv, poetry, bundle, Go, or Composer.
+- Stability checklist lives in `docs/stability.md`.
+
 ## Added in 0.3
 
 - Trash retention and restore. `rm` moves storage, clone state, and the Git worktree
@@ -204,6 +227,9 @@ not benchmarked yet, only verified functionally.
 | Clone name | 64 bytes max, ASCII alphanumeric plus `.`, `_`, `-`, no leading `.` |
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes |
+| Trash keep days | 0 to 3650, default 7, 0 keeps forever |
+| Subprocess timeout | default 120 s, override 1 to 3600 s, output cap 8 MiB per stream |
+| Stale pool slot age | 600 s for claiming markers and incomplete slot folders |
 | Config field | 4096 bytes max, no newlines |
 | Pool cleanup slots | 256 max before `deinit` refuses |
 | Image size | configured max, default 300G; Linux parses K/M/G/T binary units up to 1 EiB |
@@ -234,10 +260,9 @@ not benchmarked yet, only verified functionally.
 
 ## Roadmap
 
-- Checkpoints, disk usage accounting, and prune/stale-clone cleanup.
-- Incremental warm-step skipping and toolchain detection.
-- Trash auto-expiry retention policy.
+- Incremental warm-step skipping with watch-path hashes.
+- Checkpoints and rewind.
 - Linux fallback for unprivileged/no-btrfs hosts (XFS reflink or documented ext4 limit).
-- Subprocess timeouts and interrupted-create GC.
 - macOS 26 ASIF attach path once testable.
-- TUI, desktop app, and agent hooks.
+- Scheduled background service for auto-refresh and trash expiry (currently explicit `gc`).
+- TUI, desktop app, and agent hooks beyond the bundled skill.

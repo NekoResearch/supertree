@@ -60,4 +60,5 @@ pub trait Backend {
     fn pool_claim(&self, repo: &Repo, slot: u32, name: &str, target_mount: &Path) -> Res<bool>;
     fn pool_cleanup(&self, repo: &Repo, slot: u32, slot_mount: &Path) -> Res<()>;
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()>;
+    fn clone_bytes(&self, repo: &Repo, name: &str, mount: &Path) -> u64;
 }

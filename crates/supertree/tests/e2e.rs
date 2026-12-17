@@ -519,6 +519,12 @@ fn copy_existing_base_fork_and_trash_restore_by_id() {
     );
     assert_eq!(git_ok(&restored, &["status", "--porcelain"]), "M src/a.txt");
 
+    let du = supertree_ok(&repo, &["du"]);
+    assert!(du.contains("fork1"));
+    assert!(du.contains("total:"));
+    let gc = supertree_ok(&repo, &["gc"]);
+    assert!(gc.contains("checked"));
+
     for name in ["alpha", "beta", "side", "from-base", "fork1"] {
         assert!(
             supertree(&repo, &["rm", name, "--force", "--delete-branch"])

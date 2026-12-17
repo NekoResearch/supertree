@@ -112,6 +112,15 @@ pub fn kv_one(pairs: &[(String, String)], key: &str) -> Res<String> {
     }
 }
 
+pub fn kv_optional_u32(pairs: &[(String, String)], key: &str, default: u32) -> Res<u32> {
+    assert!(!key.is_empty());
+    let Some((_, raw)) = pairs.iter().find(|(candidate, _)| candidate == key) else {
+        return Ok(default);
+    };
+    raw.parse()
+        .map_err(|_| format!("`{key}` is not a number: {raw}"))
+}
+
 pub fn kv_u64(pairs: &[(String, String)], key: &str) -> Res<u64> {
     assert!(!key.is_empty());
     let raw = kv_one(pairs, key)?;
@@ -133,4 +142,116 @@ pub fn kv_u32(pairs: &[(String, String)], key: &str) -> Res<u32> {
 pub fn short(commit: &str) -> &str {
     assert!(commit.len() >= 8);
     &commit[..8]
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+const SIGKILL: i32 = 9;
+
+pub const COMMAND_TIMEOUT_SECS_DEFAULT: u64 = 120;
+pub const COMMAND_TIMEOUT_SECS_MAX: u64 = 3600;
+pub const COMMAND_OUTPUT_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn command_timeout() -> std::time::Duration {
+    let seconds = std::env::var("SUPERTREE_COMMAND_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds >= 1 && *seconds <= COMMAND_TIMEOUT_SECS_MAX)
+        .unwrap_or(COMMAND_TIMEOUT_SECS_DEFAULT);
+    assert!((1..=COMMAND_TIMEOUT_SECS_MAX).contains(&seconds));
+    std::time::Duration::from_secs(seconds)
+}
+
+pub struct CommandResult {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+pub fn run_command(
+    mut command: std::process::Command,
+    what: &str,
+    timeout: std::time::Duration,
+) -> Res<CommandResult> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::Instant;
+    assert!(!what.is_empty());
+    assert!(!timeout.is_zero());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = command.spawn().map_err(|e| format!("{what}: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let (status, stdout, stderr) = std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || match stdout_pipe {
+            Some(pipe) => read_capped(pipe),
+            None => Vec::new(),
+        });
+        let err_handle = scope.spawn(move || match stderr_pipe {
+            Some(pipe) => read_capped(pipe),
+            None => Vec::new(),
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        timed_out = true;
+                        if let Ok(pid) = i32::try_from(child.id()) {
+                            assert!(pid > 0);
+                            let _ = unsafe { kill(-pid, SIGKILL) };
+                        }
+                        let _ = child.kill();
+                        break child.wait().ok();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break None,
+            }
+        };
+        (
+            status,
+            out_handle.join().unwrap_or_default(),
+            err_handle.join().unwrap_or_default(),
+        )
+    });
+    let Some(status) = status else {
+        return fail(format!("{what}: lost child process status"));
+    };
+    if timed_out {
+        return fail(format!("{what}: timed out after {}s", timeout.as_secs()));
+    }
+    Ok(CommandResult {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn read_capped(mut pipe: impl std::io::Read) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if output.len() < COMMAND_OUTPUT_MAX_BYTES {
+                    let remaining = COMMAND_OUTPUT_MAX_BYTES - output.len();
+                    let take = count.min(remaining);
+                    output.extend_from_slice(&buffer[..take]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    output
 }

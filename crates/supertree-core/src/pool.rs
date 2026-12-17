@@ -201,3 +201,75 @@ pub fn remove_all(repo: &Repo, backend: &dyn Backend) -> Res<()> {
     }
     backend.cleanup_pool_strays(repo)
 }
+
+const STALE_SLOT_SECS: u64 = 600;
+
+fn entry_age_secs(path: &Path, now: std::time::SystemTime) -> u64 {
+    let Ok(metadata) = fs::metadata(path) else {
+        return 0;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return 0;
+    };
+    now.duration_since(modified)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
+    repo.ensure_state()?;
+    let _repo_lock = repo.lock()?;
+    let Some(_pool_lock) = FileLock::try_acquire(&repo.pool_lock_path())? else {
+        return Ok(0);
+    };
+    let generation = match repo.current_generation() {
+        Ok(generation) => generation,
+        Err(_) => return Ok(0),
+    };
+    let golden = match GoldenMeta::load(&repo.golden_gen_dir(generation).join("meta")) {
+        Ok(golden) => golden,
+        Err(_) => return Ok(0),
+    };
+    let now = std::time::SystemTime::now();
+    let entries = match fs::read_dir(repo.pool_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return fail(format!("read {}: {e}", repo.pool_dir().display())),
+    };
+    let mut slots = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("slot-")
+            && let Ok(slot) = rest.parse::<u32>()
+            && slot >= 1
+        {
+            slots.push(slot);
+        }
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    if slots.len() > 256 {
+        return fail("too many pool slots; refusing to clean");
+    }
+    let mut cleaned = 0;
+    for slot in slots {
+        let paths = slot_paths(repo, slot);
+        let meta_exists = paths.meta.is_file();
+        let claiming = paths.dir.join("claiming");
+        let stale_claiming = claiming.exists() && entry_age_secs(&claiming, now) >= STALE_SLOT_SECS;
+        let stale_incomplete = !meta_exists
+            && !claiming.exists()
+            && entry_age_secs(&paths.dir, now) >= STALE_SLOT_SECS;
+        let invalid_meta = meta_exists && {
+            let meta_ok = PoolMeta::load(&paths.meta).is_ok_and(|meta| {
+                meta.generation == golden.generation && meta.commit == golden.commit
+            });
+            !meta_ok || !slot_valid(repo, backend, slot, &golden)
+        };
+        if invalid_meta || stale_claiming || stale_incomplete {
+            cleanup_slot(repo, backend, slot)?;
+            cleaned += 1;
+        }
+    }
+    Ok(cleaned)
+}

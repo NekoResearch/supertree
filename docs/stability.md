@@ -1,0 +1,45 @@
+# Stability status (0.4.0)
+
+This is the stability checklist for using supertree on a personal macOS/Linux machine.
+
+## Covered and verified
+
+- Layered core library independent of macOS and Linux storage backends.
+- Deterministic property tests with a simulated backend and synchronous tasks, plus
+  real CLI end-to-end tests on macOS and in a privileged Linux Docker container with
+  btrfs-progs.
+- Golden build failure rollback, refresh failure preservation, new/fork failure rollback,
+  trash relocation rollback, restore conflict checks and rollback.
+- Trash retention with configurable expiry (`trash_keep_days`, default 7 days, `0` keeps
+  forever), settle/retry, restore, purge, and deinit refusal with live trash.
+- `gc` cleanup of expired trash, interrupted creates (creating lock respected), orphan
+  admin registrations, and stale pool slots/claiming markers with age thresholds.
+- Bounded external command runner (default 120 seconds, override with
+  `SUPERTREE_COMMAND_TIMEOUT_SECS` between 1 and 3600) with capped output capture, applied
+  to git and platform commands. Warm commands intentionally have no imposed timeout.
+- Background refill and trash settle skip during refresh/deinit locks or unavailable
+  storage and never recreate removed state.
+- Toolchain warm-step auto-detection for common JavaScript, Python, Ruby, Go, and PHP
+  lockfiles when `--warm` is not provided, with `--no-detect` opt-out.
+- Single-user concurrency: repo, pool, refresh, per-entry reap and creation locks guard
+  state transitions; parallel `new` stress passed in tests.
+
+## Known gaps that are not blockers for personal use
+
+- Warm steps rerun in full on `refresh`; incremental watch-path skipping is not implemented.
+- No checkpoints/rewind, TUI, desktop app, or editor/agent harness hooks beyond the bundled
+  agent skill.
+- Linux without btrfs/sudo has no fallback backend; use a btrfs-backed repo/VM for now.
+- macOS 26 ASIF attach path is untested; classic sparseimages are used.
+- `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
+- In-flight `new`/`fork` are protected by creating locks; orphan branches left if a
+  process crashes after branch creation but before cleanup are not auto-deleted.
+- External command timeouts kill the direct child; warm commands and their process trees
+  are user-managed.
+
+## When to call it stable
+
+For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
+permissions, 0.4.0 is stable for the default init/new/ls/rm/restore/trash/fork/refresh/gc/
+deinit workflow when the repository is not relying on the known gaps above. Treat Windows,
+ext4/unprivileged Linux, incremental warm builds, and checkpoints as future work.
