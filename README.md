@@ -24,6 +24,21 @@ Design, benchmarks, fault model, and property tests: [docs/design.md](docs/desig
 - `git` 2.31 or newer (`rev-parse --path-format=absolute`)
 - Rust 1.88+ to build (no third-party crates)
 
+## Agent skill
+
+A ready-to-install Agent Skill lives in `skills/supertree/SKILL.md`. Copy it into the
+skills directory your agent reads:
+
+```sh
+# Claude Code
+mkdir -p ~/.claude/skills && cp -R skills/supertree ~/.claude/skills/supertree
+
+# OpenCode
+mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/skills/supertree
+```
+
+Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
+
 ## Build and install
 
 ```sh
