@@ -854,6 +854,84 @@ fn checkpoint_and_rewind_cli() {
 }
 
 #[test]
+fn gc_cleans_interrupted_create_branches_cli() {
+    use supertree_core::model::CreatingMeta;
+
+    let sandbox = Sandbox::new("orphan");
+    let repo = make_repo(&sandbox);
+    let state = repo.join(".git/supertree");
+    let init = supertree(
+        &repo,
+        &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let c1 = git_ok(&repo, &["rev-parse", "HEAD"]);
+    let keeper = PathBuf::from(supertree_ok(&repo, &["new", "keeper"]));
+    let keeper_marker =
+        CreatingMeta::load(&state.join("clones/keeper/creating")).expect("creating marker");
+    assert_eq!(keeper_marker.branch, "keeper");
+    assert_eq!(keeper_marker.head, c1);
+
+    fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "c2"]).status.success());
+    let c2 = git_ok(&repo, &["rev-parse", "HEAD"]);
+    assert!(git(&repo, &["branch", "orphan", &c1]).status.success());
+    assert!(git(&repo, &["branch", "moved", &c1]).status.success());
+    for (name, branch, head) in [
+        ("orphan", "orphan", c1.as_str()),
+        ("moved", "moved", c1.as_str()),
+        ("held-main", "main", c2.as_str()),
+    ] {
+        let stale = state.join("clones").join(name);
+        fs::create_dir_all(&stale).unwrap();
+        CreatingMeta {
+            branch: branch.to_string(),
+            head: head.to_string(),
+        }
+        .save(&stale.join("creating"))
+        .unwrap();
+    }
+    assert!(
+        git(&repo, &["update-ref", "refs/heads/moved", &c2, &c1])
+            .status
+            .success()
+    );
+    assert!(git(&repo, &["branch", "corrupt", &c1]).status.success());
+    let corrupt_state = state.join("clones/corrupt");
+    fs::create_dir_all(&corrupt_state).unwrap();
+    fs::write(corrupt_state.join("creating"), b"corrupt marker\n").unwrap();
+
+    let gc = supertree_ok(&repo, &["gc"]);
+    assert!(gc.contains("checked"), "gc output: {gc}");
+    assert_eq!(git_ok(&repo, &["branch", "--list", "orphan"]), "");
+    assert_eq!(git_ok(&repo, &["rev-parse", "moved"]), c2);
+    assert_eq!(git_ok(&repo, &["rev-parse", "main"]), c2);
+    assert_eq!(git_ok(&repo, &["rev-parse", "corrupt"]), c1);
+    for name in ["orphan", "moved", "held-main", "corrupt"] {
+        assert!(
+            !state.join("clones").join(name).exists(),
+            "stale state {name} was not removed"
+        );
+    }
+    assert_eq!(git_ok(&keeper, &["branch", "--show-current"]), "keeper");
+    assert_eq!(git_ok(&keeper, &["status", "--porcelain"]), "");
+    assert!(state.join("clones/keeper/meta").is_file());
+
+    assert!(
+        supertree(&repo, &["rm", "keeper", "--force", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
 fn service_install_status_uninstall_and_maintain_cli() {
     let sandbox = Sandbox::new("service");
     let repo = make_repo(&sandbox);

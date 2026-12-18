@@ -65,7 +65,7 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.8.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.9.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");

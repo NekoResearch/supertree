@@ -413,14 +413,14 @@ pub fn restore(repo: &Repo, backend: &dyn Backend, target: &str) -> Res<PathBuf>
     }
     if let Err(e) = fs::rename(&admin_source, &admin_dir) {
         if created_branch {
-            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+            let _ = git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
         }
         return fail(format!("restore registration: {e}"));
     }
     if let Err(e) = fs::rename(&clone_source, &state_clone) {
         let _ = fs::rename(&admin_dir, &admin_source);
         if created_branch {
-            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+            let _ = git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
         }
         return fail(format!("restore clone state: {e}"));
     }
@@ -428,7 +428,7 @@ pub fn restore(repo: &Repo, backend: &dyn Backend, target: &str) -> Res<PathBuf>
         let _ = fs::rename(&state_clone, &clone_source);
         let _ = fs::rename(&admin_dir, &admin_source);
         if created_branch {
-            git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
+            let _ = git::delete_created_branch(&repo.main_root, &data.branch, &data.head);
         }
         return Err(error);
     }

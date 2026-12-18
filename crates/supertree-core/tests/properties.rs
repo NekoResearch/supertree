@@ -14,8 +14,8 @@ use supertree_core::golden::BuildOptions;
 use supertree_core::lock::FileLock;
 use supertree_core::maintenance;
 use supertree_core::model::{
-    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, WarmStep, validate_copy_paths,
-    validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
+    CloneMeta, Config, CreatingMeta, GoldenMeta, PoolMeta, TrashEntry, WarmStep,
+    validate_copy_paths, validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
 };
 use supertree_core::pool;
 use supertree_core::repo::{Repo, sanitize_name, validate_name};
@@ -1380,7 +1380,13 @@ fn fork_preserves_commits_and_uncommitted_changes() {
     assert_eq!(git::head_commit(&source).unwrap(), source_head);
     assert_invariants(&repo, &backend);
     assert!(clone::fork_clone(&repo, &backend, "missing", "other-fork", None).is_err());
-    assert!(clone::fork_clone(&repo, &backend, "src", "fork-branch", None).is_err());
+    assert!(clone::fork_clone(&repo, &backend, "src", "fork-branch", Some("fork-second")).is_err());
+    assert_eq!(
+        git::branch_head(&repo.main_root, "fork-branch").unwrap(),
+        source_head
+    );
+    assert!(!repo.clone_dir("fork-second").exists());
+    assert_invariants(&repo, &backend);
     trash::remove(&repo, &backend, &tasks, "src", true, false).unwrap();
     trash::remove(&repo, &backend, &tasks, "fork-branch", true, false).unwrap();
     trash::empty(&repo, &backend).unwrap();
@@ -1504,6 +1510,108 @@ fn gc_purges_expired_trash_and_cleans_stale_clone_artifacts() {
     assert!(trash::restore(&repo, &backend, "recent").is_ok());
     trash::empty(&repo, &backend).unwrap();
     assert!(trash::list(&repo).unwrap().is_empty());
+}
+
+#[test]
+fn gc_cleans_orphan_branches_only_when_stale_unmoved_and_unused() {
+    let root = TempRoot::new("orphan-branches");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    let c1 = git::head_commit(&repo.main_root).unwrap();
+    let golden_index = repo.golden_gen_dir(1).join("index");
+
+    git::create_branch(&repo.main_root, "ghost", &c1).unwrap();
+    let ghost_state = repo.clone_dir("ghost");
+    fs::create_dir_all(&ghost_state).unwrap();
+    CreatingMeta {
+        branch: "ghost".to_string(),
+        head: c1.clone(),
+    }
+    .save(&ghost_state.join("creating"))
+    .unwrap();
+
+    git::create_branch(&repo.main_root, "active", &c1).unwrap();
+    let active_state = repo.clone_dir("active");
+    fs::create_dir_all(&active_state).unwrap();
+    CreatingMeta {
+        branch: "active".to_string(),
+        head: c1.clone(),
+    }
+    .save(&active_state.join("creating"))
+    .unwrap();
+    let active_lock = FileLock::acquire(&active_state.join("creating.lock")).unwrap();
+    git::register_worktree(
+        &repo.common_dir,
+        &repo.admin_name("active"),
+        &repo.clone_worktree("active"),
+        "ref: refs/heads/active
+",
+        &golden_index,
+        "test",
+    )
+    .unwrap();
+
+    git::create_branch(&repo.main_root, "moved", &c1).unwrap();
+    let moved_state = repo.clone_dir("moved");
+    fs::create_dir_all(&moved_state).unwrap();
+    CreatingMeta {
+        branch: "moved".to_string(),
+        head: c1.clone(),
+    }
+    .save(&moved_state.join("creating"))
+    .unwrap();
+    fs::write(repo.main_root.join("src/a.txt"), "c2\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "c2"]).is_ok());
+    let c2 = git::head_commit(&repo.main_root).unwrap();
+    git::update_branch_ref(&repo.main_root, "moved", &c2, &c1).unwrap();
+
+    let held_state = repo.clone_dir("held-main");
+    fs::create_dir_all(&held_state).unwrap();
+    let main_head = git::branch_head(&repo.main_root, "main").unwrap();
+    CreatingMeta {
+        branch: "main".to_string(),
+        head: main_head.clone(),
+    }
+    .save(&held_state.join("creating"))
+    .unwrap();
+
+    git::create_branch(&repo.main_root, "corrupt", &c1).unwrap();
+    let corrupt_state = repo.clone_dir("corrupt");
+    fs::create_dir_all(&corrupt_state).unwrap();
+    fs::write(corrupt_state.join("creating"), b"not a key value file\n").unwrap();
+
+    let report = gc::run(&repo, &backend).unwrap();
+    assert_eq!(report.stale_clones, 4);
+    assert!(!ghost_state.exists());
+    assert!(git::branch_head(&repo.main_root, "ghost").is_none());
+    assert!(!moved_state.exists());
+    assert_eq!(git::branch_head(&repo.main_root, "moved").unwrap(), c2);
+    assert!(!held_state.exists());
+    assert_eq!(
+        git::branch_head(&repo.main_root, "main").unwrap(),
+        main_head
+    );
+    assert!(!corrupt_state.exists());
+    assert_eq!(git::branch_head(&repo.main_root, "corrupt").unwrap(), c1);
+    assert!(active_state.exists());
+    assert!(repo.admin_dir(&repo.admin_name("active")).exists());
+    assert_eq!(git::branch_head(&repo.main_root, "active").unwrap(), c1);
+
+    drop(active_lock);
+    let report = gc::run(&repo, &backend).unwrap();
+    assert_eq!(report.stale_clones, 1);
+    assert!(!active_state.exists());
+    assert!(!repo.admin_dir(&repo.admin_name("active")).exists());
+    assert!(git::branch_head(&repo.main_root, "active").is_none());
+
+    let before = git::branch_head(&repo.main_root, "main").unwrap();
+    assert!(clone::new_clone(&repo, &backend, &tasks, "main", None).is_err());
+    assert_eq!(git::branch_head(&repo.main_root, "main").unwrap(), before);
+    assert!(!repo.clone_dir("main").exists());
+    golden::deinit(&repo, &backend).unwrap();
 }
 
 #[test]

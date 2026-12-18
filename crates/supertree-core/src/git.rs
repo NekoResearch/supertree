@@ -123,13 +123,36 @@ pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
     fail(format!("create branch `{branch}`: {stderr}"))
 }
 
-pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) {
+pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
+    assert!(main_root.is_absolute());
+    assert!(!branch.is_empty());
+    validate_commit(commit)?;
+    if branch.starts_with('-') {
+        return fail(format!("invalid branch name `{branch}`"));
+    }
+    let Some(current) = branch_head(main_root, branch) else {
+        return Ok(());
+    };
+    if current != commit {
+        return Ok(());
+    }
+    let branches = worktree_branches(main_root)?;
+    if branches.iter().any(|checked_out| checked_out == branch) {
+        return Ok(());
+    }
     let refname = format!("refs/heads/{branch}");
-    let _ = git_output(
+    let output = git_output(
         main_root,
         &["update-ref", "-d", &refname, commit],
         "git update-ref -d",
-    );
+    )?;
+    if output.status.success() {
+        return Ok(());
+    }
+    fail(format!(
+        "delete orphan branch `{branch}`: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
 }
 
 pub fn branch_head(main_root: &Path, branch: &str) -> Option<String> {

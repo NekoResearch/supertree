@@ -7,12 +7,12 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.8)
+## Layered architecture (0.9)
 
 ```
 crates/supertree-core/      library, no platform storage calls
   repo.rs                   repository discovery and state paths
-  model.rs                  Config, GoldenMeta, PoolMeta, CloneMeta, TrashEntry
+  model.rs                  Config, GoldenMeta, PoolMeta, CloneMeta, CreatingMeta, TrashEntry
   git.rs                    git subprocess boundary and worktree admin files
   backend.rs                Backend trait for storage and mount operations
   task.rs                   Tasks trait for background refill and reap spawning
@@ -117,6 +117,31 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.9
+
+- Orphan branch cleanup. `CreatingMeta { branch, head }` is saved atomically in
+  `<clone state>/creating` after acquiring `creating.lock` and before creating the new
+  branch for `new` and `fork`; none is written for `--existing` clones. Both paths
+  pre-check that the branch does not already exist before touching state.
+- `git::delete_created_branch` is now rollback-safe: it reads the current branch head and
+  returns without deleting when the branch is absent or moved, refuses to delete a branch
+  listed by any worktree, and deletes with `git update-ref -d <ref> <expected-commit>`
+  compare-and-swap. Any git failure returns an error.
+- `gc` cleans recorded orphan branches from stale clone state only after the bounded
+  nonblocking creating-lock check confirms no create is active. It drops the orphan admin
+  first, aborts storage/checkpoints, deletes the branch safely, and removes the state
+  directory only after branch cleanup succeeds; on error the marker remains for retry.
+  Malformed or missing markers leave the branch untouched and only remove stale state.
+  Immediate failure rollback paths use the same safe deletion and retain marker state if
+  git deletion fails.
+- Tests: new property test covers stale branch deletion, active lock preservation, moved
+  branch preservation, checked-out main branch preservation, malformed marker safety,
+  deferred active cleanup after lock release, and existing branch refusal for new/fork;
+  new real CLI e2e runs the same marker scenarios through `supertree gc` on macOS and
+  Linux, including retained creating marker on a successful clone.
+- Limits: creating marker branch at most 4096 bytes, head 40 or 64 hex chars; stale
+  create detection uses the existing nonblocking creating lock with zero wait.
 
 ## Added in 0.8
 
@@ -356,7 +381,9 @@ not benchmarked yet, only verified functionally.
 - Reboot detaches macOS clone volumes and the Linux btrfs volume. `ls` shows clones
   detached; `mount` reattaches. On Linux mounting needs the configured privilege path.
 - Disk full or platform command failure returns the underlying error and runs cleanup.
-- Crash in the middle of `new` still can leave partial state needing manual cleanup in 0.2.
+- Crash in the middle of `new`/`fork` leaves a creating marker; the next `gc` cleans
+  clone state, mount, admin, storage, and any recorded unchanged un-checked-out orphan
+  branch. Branches moved, checked out, or from creates without a marker are preserved.
 
 ## Roadmap
 

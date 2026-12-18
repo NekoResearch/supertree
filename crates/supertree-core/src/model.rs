@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::git;
 use crate::util::{
     Res, fail, fingerprint_step, kv_one, kv_optional_u32, kv_read, kv_u32, kv_u64, kv_write,
     validate_line,
@@ -294,6 +295,40 @@ impl CloneMeta {
                 ("generation", self.generation.to_string()),
                 ("created_at", self.created_at.to_string()),
             ],
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CreatingMeta {
+    pub branch: String,
+    pub head: String,
+}
+
+impl CreatingMeta {
+    pub fn load(path: &Path) -> Res<Self> {
+        assert!(path.is_absolute());
+        let pairs = kv_read(path)?;
+        let branch = kv_one(&pairs, "branch")?;
+        let head = kv_one(&pairs, "head")?;
+        validate_line(&branch, "branch")?;
+        if branch.starts_with('-') {
+            return fail(format!("invalid branch name `{branch}`"));
+        }
+        git::validate_commit(&head)?;
+        Ok(Self { branch, head })
+    }
+
+    pub fn save(&self, path: &Path) -> Res<()> {
+        assert!(path.is_absolute());
+        validate_line(&self.branch, "branch")?;
+        if self.branch.starts_with('-') {
+            return fail(format!("invalid branch name `{}`", self.branch));
+        }
+        git::validate_commit(&self.head)?;
+        kv_write(
+            path,
+            &[("branch", self.branch.clone()), ("head", self.head.clone())],
         )
     }
 }

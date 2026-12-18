@@ -120,7 +120,8 @@ supertree deinit
   are untouched. Run it after the base branch moves if new worktrees should start from the
   new commit.
 - `gc`: settle/retry trash, purge trash older than `trash_keep_days`, clean interrupted
-  new/fork leftovers and stale pool slots, and retry busy macOS detach.
+  new/fork leftovers (stale state, admin, mounts, and recorded unchanged orphan branches
+  not checked out), clean stale pool slots, and retry busy macOS detach.
 - `maintain [--refresh]`: run locked GC and, with `--refresh`, refresh the golden only if
   the configured base commit moved. Skips cleanly if another maintenance run holds the lock.
 - `service install [--interval <minutes>] [--no-refresh]`: install a per-repository
@@ -212,4 +213,6 @@ supertree deinit
 - Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
   on the same branch.
 - No TUI, desktop app, or agent harness setup beyond this skill.
-- A crash during `new` can leave partial state requiring manual cleanup.
+- A crash during `new`/`fork` leaves partial state that `supertree gc` cleans, including
+  unchanged un-checked-out orphan branches recorded by 0.9+ creates; older unmarked
+  orphan branches require manual cleanup.

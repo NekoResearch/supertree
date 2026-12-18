@@ -110,9 +110,11 @@ supertree deinit
 - `trash` lists retained clones with id, name, and original path. `trash empty` purges
   all trash entries and frees their storage. `gc` keeps trash tidy: it retries background
   settle (macOS detach), purges entries older than `trash_keep_days`, cleans interrupted
-  `new`/`fork` leftovers (stale clone state, orphan admin registrations, mounts) and stale
-  pool slots (old claiming markers or incomplete refills older than 10 minutes), while
-  leaving active creates and active claims alone.
+  `new`/`fork` leftovers (stale clone state, orphan admin registrations, mounts, and
+  branches recorded before creation) and stale pool slots (old claiming markers or
+  incomplete refills older than 10 minutes), while leaving active creates and active
+  claims alone. A stale branch is deleted only when the creating lock is no longer held,
+  the branch still points at the recorded commit, and no worktree checks it out.
 - `restore <name|id>` restores a trashed clone, its worktree registration, and its branch
   if it was deleted. Uncommitted changes and dirty index state from before removal are
   preserved. If multiple trashed clones share a name, pass the id from `supertree trash`.
@@ -263,7 +265,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.8
+## Limitations in 0.9
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -283,5 +285,6 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
 - Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind
   refuses if the clone switched to a different branch since the checkpoint.
 - No TUI, desktop app, or agent harness setup beyond the bundled skill.
-- `gc` cleans stale interrupted creates; orphan branches left by a crash before the
-  creating lock is removed are not deleted automatically.
+- `gc` cleans stale interrupted creates, including recorded orphan branches only when
+  unchanged and not checked out. Pre-0.9 leftover branches without a creating marker are
+  left untouched because they cannot be distinguished safely from user branches.

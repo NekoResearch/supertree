@@ -5,7 +5,7 @@ use crate::backend::Backend;
 use crate::git;
 use crate::local;
 use crate::lock::FileLock;
-use crate::model::{CloneMeta, Config, GoldenMeta};
+use crate::model::{CloneMeta, Config, CreatingMeta, GoldenMeta};
 use crate::pool;
 use crate::repo::{Repo, sanitize_name, validate_name};
 use crate::task::Tasks;
@@ -132,9 +132,12 @@ fn cleanup_prepared(
 ) {
     let _ = backend.clone_abort(repo, name, mount, true);
     let _ = git::drop_admin(&repo.common_dir, admin_name, wt);
-    let _ = fs::remove_dir_all(state_clone);
-    if let Some(head) = branch_created_head {
-        git::delete_created_branch(&repo.main_root, branch, head);
+    let branch_cleaned = match branch_created_head {
+        Some(head) => git::delete_created_branch(&repo.main_root, branch, head).is_ok(),
+        None => true,
+    };
+    if branch_cleaned {
+        let _ = fs::remove_dir_all(state_clone);
     }
 }
 
@@ -157,16 +160,26 @@ fn prepare_clone(
     let golden = GoldenMeta::load(&repo.golden_gen_dir(generation).join("meta"))?;
     backend.ensure_volume(repo)?;
     check_new_paths(repo, name, state_clone, mount, admin_name)?;
-    let (target_commit, branch_created_head) =
+    let (target_commit, branch_create_head) =
         resolve_target(repo, branch, &golden.commit, options)?;
     fs::create_dir_all(repo.clones_dir())
         .map_err(|e| format!("create {}: {e}", repo.clones_dir().display()))?;
     fs::create_dir_all(&repo.clone_root)
         .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    let mut branch_created_head: Option<String> = None;
     let result = (|| -> Res<PreparedClone> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
         let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
+        if let Some(head) = branch_create_head.as_deref() {
+            let marker = CreatingMeta {
+                branch: branch.to_string(),
+                head: head.to_string(),
+            };
+            marker.save(&state_clone.join("creating"))?;
+            git::create_branch(&repo.main_root, branch, head)?;
+            branch_created_head = Some(head.to_string());
+        }
         let snapshot = repo.golden_gen_dir(generation).join("index");
         fs::copy(&snapshot, state_clone.join("index"))
             .map_err(|e| format!("copy index snapshot: {e}"))?;
@@ -186,9 +199,12 @@ fn prepare_clone(
         })
     })();
     if result.is_err() {
-        let _ = fs::remove_dir_all(state_clone);
-        if let Some(head) = branch_created_head {
-            git::delete_created_branch(&repo.main_root, branch, &head);
+        let branch_cleaned = match branch_created_head.as_deref() {
+            Some(head) => git::delete_created_branch(&repo.main_root, branch, head).is_ok(),
+            None => true,
+        };
+        if branch_cleaned {
+            let _ = fs::remove_dir_all(state_clone);
         }
     }
     result
@@ -221,7 +237,9 @@ fn resolve_target(
             Some(base) => git::verify_commit(&repo.main_root, base)?,
             None => golden_commit.to_string(),
         };
-        git::create_branch(&repo.main_root, branch, &target)?;
+        if git::branch_head(&repo.main_root, branch).is_some() {
+            return fail(format!("branch `{branch}` already exists"));
+        }
         Ok((target.clone(), Some(target)))
     }
 }
@@ -393,15 +411,25 @@ fn prepare_fork(
         ));
     }
     let branch_head = git::head_commit(&source_wt)?;
-    git::create_branch(&repo.main_root, branch, &branch_head)?;
+    if git::branch_head(&repo.main_root, branch).is_some() {
+        return fail(format!("branch `{branch}` already exists"));
+    }
     fs::create_dir_all(repo.clones_dir())
         .map_err(|e| format!("create {}: {e}", repo.clones_dir().display()))?;
     fs::create_dir_all(&repo.clone_root)
         .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    let mut branch_created_head: Option<String> = None;
     let result = (|| -> Res<PreparedFork> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
         let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
+        let marker = CreatingMeta {
+            branch: branch.to_string(),
+            head: branch_head.clone(),
+        };
+        marker.save(&state_clone.join("creating"))?;
+        git::create_branch(&repo.main_root, branch, &branch_head)?;
+        branch_created_head = Some(branch_head.clone());
         fs::copy(&source_index, state_clone.join("index"))
             .map_err(|e| format!("copy source index: {e}"))?;
         backend.clone_fork(repo, source_name, &source_mount, name, mount)?;
@@ -415,8 +443,13 @@ fn prepare_fork(
         })
     })();
     if result.is_err() {
-        let _ = fs::remove_dir_all(state_clone);
-        git::delete_created_branch(&repo.main_root, branch, &branch_head);
+        let branch_cleaned = match branch_created_head.as_deref() {
+            Some(head) => git::delete_created_branch(&repo.main_root, branch, head).is_ok(),
+            None => true,
+        };
+        if branch_cleaned {
+            let _ = fs::remove_dir_all(state_clone);
+        }
     }
     result
 }
@@ -633,9 +666,15 @@ pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
             }
             let wt = repo.clone_worktree(&name);
             let mount = repo.clone_mount(&name);
+            let creating = CreatingMeta::load(&state_clone.join("creating")).ok();
             let _ = git::drop_admin(&repo.common_dir, &repo.admin_name(&name), &wt);
             let _ = backend.clone_abort(repo, &name, &mount, true);
             let _ = backend.checkpoint_cleanup_clone(repo, &name);
+            if let Some(meta) = creating
+                && git::delete_created_branch(&repo.main_root, &meta.branch, &meta.head).is_err()
+            {
+                continue;
+            }
             let _ = fs::remove_dir_all(&state_clone);
             cleaned += 1;
         }

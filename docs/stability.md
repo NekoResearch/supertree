@@ -1,4 +1,4 @@
-# Stability status (0.8.0)
+# Stability status (0.9.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -13,7 +13,8 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 - Trash retention with configurable expiry (`trash_keep_days`, default 7 days, `0` keeps
   forever), settle/retry, restore, purge, and deinit refusal with live trash.
 - `gc` cleanup of expired trash, interrupted creates (creating lock respected), orphan
-  admin registrations, and stale pool slots/claiming markers with age thresholds.
+  admin registrations, recorded orphan branches deleted only when unchanged and not
+  checked out, and stale pool slots/claiming markers with age thresholds.
 - Bounded external command runner (default 120 seconds, override with
   `SUPERTREE_COMMAND_TIMEOUT_SECS` between 1 and 3600) with capped output capture, applied
   to git and platform commands. Warm commands intentionally have no imposed timeout.
@@ -45,15 +46,16 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
 - macOS 26 ASIF attach path is untested; classic sparseimages are used.
 - `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
-- In-flight `new`/`fork` are protected by creating locks; orphan branches left if a
-  process crashes after branch creation but before cleanup are not auto-deleted.
+- In-flight `new`/`fork` are protected by creating locks; if a process crashes, the
+  next `gc` deletes the recorded branch only when it is unchanged and not checked out.
+  Older orphans without a creating marker are left untouched for manual cleanup.
 - External command timeouts kill the direct child; warm commands and their process trees
   are user-managed.
 
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.8.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.9.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
 the known gaps above. Treat Windows, macOS 26 ASIF, directory-level unprivileged Linux CoW
 snapshots, TUI/desktop integrations, and directory/glob `--copy` as future work.
