@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.4)
+## Layered architecture (0.5)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -114,6 +114,27 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.5
+
+- Incremental warm steps and derived golden generations. `WarmStep` now carries a command
+  and watch paths (`--watch` after `--warm`). `GoldenMeta` stores per-step fingerprints.
+  On refresh, backend `golden_begin(..., fresh=false)` derives the next generation from
+  the previous storage (macOS clonefile of previous image, Linux btrfs snapshot, directory
+  copy fallback, Sim copy). Core registers a temporary golden admin from the previous
+  HEAD/index snapshot, resets tracked files to the configured base while preserving
+  ignored warm outputs, skips steps whose fingerprint and watch-path diff are unchanged,
+  runs changed steps, and snapshots the new index/HEAD. `refresh --full` requests fresh
+  storage and reruns every step. Old metadata without step hashes reruns all steps.
+- Linux directory-copy fallback backend. `LinuxBackend` dispatches between btrfs and a
+  directory backend stored in `.git/supertree/backend`. `prepare_volume` tries btrfs
+  unless forced; on failure it cleans partial btrfs artifacts, writes `dir`, and uses
+  plain directories for golden, pool, clones, trash, fork, and snapshots. Set
+  `SUPERTREE_BACKEND=dir|btrfs` to force a mode. The fallback is correct on any
+  filesystem including ext4/unprivileged hosts, but is not copy-on-write.
+- Toolchain detection watch lists now include manifest and lockfile paths.
+- Added tests for incremental skip/full refresh on Sim and real CLI (macOS and Linux
+  btrfs), plus a Linux-only directory fallback lifecycle e2e test.
 
 ## Added in 0.4 (stability release)
 
@@ -260,9 +281,8 @@ not benchmarked yet, only verified functionally.
 
 ## Roadmap
 
-- Incremental warm-step skipping with watch-path hashes.
 - Checkpoints and rewind.
-- Linux fallback for unprivileged/no-btrfs hosts (XFS reflink or documented ext4 limit).
+- Linux XFS/btrfs reflink copy fallback (unprivileged CoW without btrfs mounts).
 - macOS 26 ASIF attach path once testable.
 - Scheduled background service for auto-refresh and trash expiry (currently explicit `gc`).
 - TUI, desktop app, and agent hooks beyond the bundled skill.

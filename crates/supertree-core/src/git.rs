@@ -205,6 +205,26 @@ pub fn reset_hard(wt: &Path, commit: &str) -> Res<()> {
     run(wt, &["reset", "--hard", commit]).map(|_| ())
 }
 
+pub fn diff_quiet(dir: &Path, old: &str, new: &str, paths: &[String]) -> Res<bool> {
+    assert!(dir.is_absolute());
+    assert!(!paths.is_empty());
+    validate_commit(old)?;
+    validate_commit(new)?;
+    let mut args: Vec<&str> = vec!["diff", "--quiet", old, new, "--"];
+    for path in paths {
+        args.push(path.as_str());
+    }
+    let output = git_output(dir, &args, "git diff --quiet")?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => fail(format!(
+            "git diff --quiet: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
 pub fn status_porcelain(wt: &Path) -> Res<String> {
     assert!(wt.is_absolute());
     let output = git_output(wt, &["status", "--porcelain"], "git status")?;

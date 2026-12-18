@@ -7,8 +7,8 @@ use crate::backend::Backend;
 use crate::git;
 use crate::local;
 use crate::model::{
-    Config, GoldenMeta, TRASH_KEEP_DAYS_DEFAULT, validate_copy_paths, validate_pool_depth,
-    validate_trash_keep_days, validate_warm_steps,
+    Config, GoldenMeta, TRASH_KEEP_DAYS_DEFAULT, WarmStep, validate_copy_paths,
+    validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
 };
 use crate::pool;
 use crate::repo::Repo;
@@ -19,9 +19,10 @@ pub struct BuildOptions {
     pub base: Option<String>,
     pub image_size: Option<String>,
     pub pool_depth: Option<u32>,
-    pub warm_steps: Option<Vec<String>>,
+    pub warm_steps: Option<Vec<WarmStep>>,
     pub copy_paths: Option<Vec<String>>,
     pub trash_keep_days: Option<u32>,
+    pub full: bool,
     pub no_detect: bool,
 }
 
@@ -48,7 +49,7 @@ pub fn init(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<Golde
 fn init_inner(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
     let config = init_config(repo, opts)?;
     backend.prepare_volume(repo, &config)?;
-    let meta = build_golden(repo, backend, &config, 1)?;
+    let meta = build_golden(repo, backend, &config, 1, true)?;
     config.save(&repo.config_path())?;
     repo.write_generation(1)?;
     fill_pool_warn(repo, backend, &config, &meta);
@@ -79,7 +80,9 @@ fn init_config(repo: &Repo, opts: BuildOptions) -> Res<Config> {
             } else {
                 let detected = local::detect_warm_steps(repo);
                 if !detected.is_empty() {
-                    eprintln!("supertree: detected warm steps: {}", detected.join("; "));
+                    let names: Vec<&str> =
+                        detected.iter().map(|step| step.command.as_str()).collect();
+                    eprintln!("supertree: detected warm steps: {}", names.join("; "));
                 }
                 detected
             }
@@ -104,13 +107,14 @@ pub fn refresh(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<Go
     repo.ensure_state()?;
     let _refresh_lock = repo.refresh_lock()?;
     let old_generation = repo.current_generation()?;
+    let fresh = opts.full;
     let mut config = Config::load(&repo.config_path())?;
     apply_overrides(repo, &mut config, opts)?;
     let generation = old_generation
         .checked_add(1)
         .ok_or_else(|| "generation overflow".to_string())?;
     backend.ensure_volume(repo)?;
-    let meta = build_golden(repo, backend, &config, generation)?;
+    let meta = build_golden(repo, backend, &config, generation, fresh)?;
     config.save(&repo.config_path())?;
     {
         let _lock = repo.lock()?;
@@ -209,6 +213,7 @@ pub fn build_golden(
     backend: &dyn Backend,
     config: &Config,
     generation: u32,
+    fresh: bool,
 ) -> Res<GoldenMeta> {
     assert!(generation >= 1);
     let gen_dir = repo.golden_gen_dir(generation);
@@ -216,19 +221,48 @@ pub fn build_golden(
         fs::remove_dir_all(&gen_dir).map_err(|e| format!("remove {}: {e}", gen_dir.display()))?;
     }
     fs::create_dir_all(&gen_dir).map_err(|e| format!("create {}: {e}", gen_dir.display()))?;
-    let golden_root = match backend.golden_begin(repo, config, generation) {
-        Ok(root) => root,
+    let start = match backend.golden_begin(repo, config, generation, fresh) {
+        Ok(start) => start,
         Err(error) => {
+            let _ = backend.golden_discard(repo, generation);
             let _ = fs::remove_dir_all(&gen_dir);
             return Err(error);
         }
     };
-    let wt = golden_root.join(&repo.repo_name);
+    let wt = start.root.join(&repo.repo_name);
+    let previous = if start.derived {
+        match generation
+            .checked_sub(1)
+            .and_then(|prev| GoldenMeta::load(&repo.golden_gen_dir(prev).join("meta")).ok())
+        {
+            Some(meta) => Some(meta),
+            None => {
+                let _ = backend.golden_discard(repo, generation);
+                let _ = fs::remove_dir_all(&gen_dir);
+                return fail("previous golden metadata missing for derived refresh");
+            }
+        }
+    } else {
+        None
+    };
     let outcome = (|| -> Res<GoldenMeta> {
-        git::worktree_add_detached(&repo.main_root, &wt, &config.base)?;
+        if start.derived {
+            let prev = previous
+                .as_ref()
+                .ok_or_else(|| "derived golden refresh requires previous metadata".to_string())?;
+            prepare_derived_worktree(repo, config, generation, &wt, prev)?;
+        } else {
+            git::worktree_add_detached(&repo.main_root, &wt, &config.base)?;
+        }
         local::copy_local_files(repo, &config.copy_paths, &wt)?;
-        run_warm_steps(&config.warm_steps, &wt)?;
-        snapshot_golden(&wt, generation, &gen_dir, config)
+        let target_commit = git::head_commit(&wt)?;
+        let skip_base = if start.derived {
+            previous.as_ref()
+        } else {
+            None
+        };
+        let step_hashes = run_warm_steps(config, &wt, skip_base, &target_commit)?;
+        snapshot_golden(&wt, generation, &gen_dir, config, step_hashes)
     })();
     let sealed = match outcome {
         Ok(meta) => match backend.golden_seal(repo, generation) {
@@ -257,13 +291,76 @@ pub fn build_golden(
     sealed
 }
 
-fn run_warm_steps(steps: &[String], wt: &Path) -> Res<()> {
+fn prepare_derived_worktree(
+    repo: &Repo,
+    config: &Config,
+    generation: u32,
+    wt: &Path,
+    prev: &GoldenMeta,
+) -> Res<()> {
+    assert!(generation >= 2);
+    let prev_dir = repo.golden_gen_dir(generation - 1);
+    let head_text = fs::read_to_string(prev_dir.join("HEAD"))
+        .map_err(|e| format!("read previous golden HEAD: {e}"))?;
+    if !head_text.ends_with('\n') || head_text.trim().is_empty() {
+        return fail("previous golden HEAD snapshot is invalid");
+    }
+    let admin_name = format!("supertree-golden-{generation}");
+    let admin_dir = repo.admin_dir(&admin_name);
+    if admin_dir.exists() {
+        fs::remove_dir_all(&admin_dir)
+            .map_err(|e| format!("remove {}: {e}", admin_dir.display()))?;
+    }
+    git::register_worktree(
+        &repo.common_dir,
+        &admin_name,
+        wt,
+        &head_text,
+        &prev_dir.join("index"),
+        "supertree golden image (temporary)",
+    )?;
+    let base_commit = git::verify_commit(&repo.main_root, &config.base)?;
+    if base_commit != prev.commit {
+        git::reset_hard(wt, &base_commit)?;
+    }
+    Ok(())
+}
+
+fn run_warm_steps(
+    config: &Config,
+    wt: &Path,
+    previous: Option<&GoldenMeta>,
+    target_commit: &str,
+) -> Res<Vec<String>> {
     assert!(wt.is_absolute());
+    let steps = &config.warm_steps;
+    let mut hashes = Vec::with_capacity(steps.len());
     for (index, step) in steps.iter().enumerate() {
-        assert!(!step.is_empty());
-        eprintln!("supertree: warm {}/{}: {step}", index + 1, steps.len());
+        assert!(!step.command.is_empty());
+        let fingerprint = step.fingerprint();
+        if let Some(prev) = previous
+            && !step.watch.is_empty()
+            && prev.step_hashes.get(index) == Some(&fingerprint)
+            && git::diff_quiet(wt, &prev.commit, target_commit, &step.watch)?
+        {
+            eprintln!(
+                "supertree: warm skipped {}/{} (inputs unchanged since gen {}): {}",
+                index + 1,
+                steps.len(),
+                prev.generation,
+                step.command
+            );
+            hashes.push(fingerprint);
+            continue;
+        }
+        eprintln!(
+            "supertree: warm {}/{}: {}",
+            index + 1,
+            steps.len(),
+            step.command
+        );
         let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg(step).current_dir(wt);
+        command.arg("-c").arg(&step.command).current_dir(wt);
         if env::var_os("GIT_CONFIG_COUNT").is_none() {
             command
                 .env("GIT_CONFIG_COUNT", "1")
@@ -275,18 +372,27 @@ fn run_warm_steps(steps: &[String], wt: &Path) -> Res<()> {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
-            .map_err(|e| format!("run warm step `{step}`: {e}"))?;
+            .map_err(|e| format!("run warm step `{}`: {e}", step.command))?;
         if !status.success() {
             return fail(format!(
-                "warm step failed (exit {}): {step}",
-                status.code().unwrap_or(-1)
+                "warm step failed (exit {}): {}",
+                status.code().unwrap_or(-1),
+                step.command
             ));
         }
+        hashes.push(fingerprint);
     }
-    Ok(())
+    assert_eq!(hashes.len(), steps.len());
+    Ok(hashes)
 }
 
-fn snapshot_golden(wt: &Path, generation: u32, gen_dir: &Path, config: &Config) -> Res<GoldenMeta> {
+fn snapshot_golden(
+    wt: &Path,
+    generation: u32,
+    gen_dir: &Path,
+    config: &Config,
+    step_hashes: Vec<String>,
+) -> Res<GoldenMeta> {
     git::refresh_index(wt)?;
     let commit = git::head_commit(wt)?;
     let admin = git::golden_admin_from_gitfile(wt)?;
@@ -300,6 +406,7 @@ fn snapshot_golden(wt: &Path, generation: u32, gen_dir: &Path, config: &Config) 
         commit,
         base: config.base.clone(),
         created_at: now_unix(),
+        step_hashes,
     };
     meta.save(&gen_dir.join("meta"))?;
     Ok(meta)

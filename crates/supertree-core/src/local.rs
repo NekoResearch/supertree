@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use crate::model::WarmStep;
 use crate::repo::Repo;
 use crate::util::{Res, ensure_parent, fail};
 
@@ -60,37 +61,64 @@ fn tool_available(name: &str) -> bool {
     false
 }
 
-pub fn detect_warm_steps(repo: &Repo) -> Vec<String> {
+pub fn detect_warm_steps(repo: &Repo) -> Vec<WarmStep> {
     detect_warm_steps_with(&repo.main_root, &tool_available)
 }
 
-pub fn detect_warm_steps_with(root: &Path, available: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn detect_warm_steps_with(root: &Path, available: &dyn Fn(&str) -> bool) -> Vec<WarmStep> {
     assert!(root.is_absolute());
     let has = |name: &str| root.join(name).is_file();
     let package = has("package.json");
     let mut steps = Vec::new();
     if package && has("pnpm-lock.yaml") && available("pnpm") {
-        steps.push("pnpm install --frozen-lockfile".to_string());
+        steps.push(WarmStep::with_watch(
+            "pnpm install --frozen-lockfile",
+            &["package.json", "pnpm-lock.yaml"],
+        ));
     } else if package && has("yarn.lock") && available("yarn") {
-        steps.push("yarn install --frozen-lockfile".to_string());
+        steps.push(WarmStep::with_watch(
+            "yarn install --frozen-lockfile",
+            &["package.json", "yarn.lock"],
+        ));
     } else if package && has("package-lock.json") && available("npm") {
-        steps.push("npm ci".to_string());
+        steps.push(WarmStep::with_watch(
+            "npm ci",
+            &["package.json", "package-lock.json"],
+        ));
     } else if package && (has("bun.lock") || has("bun.lockb")) && available("bun") {
-        steps.push("bun install --frozen-lockfile".to_string());
+        steps.push(WarmStep::with_watch(
+            "bun install --frozen-lockfile",
+            &["package.json", "bun.lock"],
+        ));
     }
     if has("uv.lock") && available("uv") {
-        steps.push("uv sync --frozen".to_string());
+        steps.push(WarmStep::with_watch(
+            "uv sync --frozen",
+            &["pyproject.toml", "uv.lock"],
+        ));
     } else if has("poetry.lock") && available("poetry") {
-        steps.push("poetry install".to_string());
+        steps.push(WarmStep::with_watch(
+            "poetry install",
+            &["pyproject.toml", "poetry.lock"],
+        ));
     }
     if has("Gemfile.lock") && available("bundle") {
-        steps.push("bundle install".to_string());
+        steps.push(WarmStep::with_watch(
+            "bundle install",
+            &["Gemfile", "Gemfile.lock"],
+        ));
     }
     if has("go.mod") && has("go.sum") && available("go") {
-        steps.push("go mod download".to_string());
+        steps.push(WarmStep::with_watch(
+            "go mod download",
+            &["go.mod", "go.sum"],
+        ));
     }
     if has("composer.lock") && available("composer") {
-        steps.push("composer install --no-interaction".to_string());
+        steps.push(WarmStep::with_watch(
+            "composer install --no-interaction",
+            &["composer.json", "composer.lock"],
+        ));
     }
     assert!(steps.len() <= 8);
     steps

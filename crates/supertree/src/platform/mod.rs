@@ -15,6 +15,6 @@ pub fn backend() -> Box<dyn Backend> {
     }
     #[cfg(target_os = "linux")]
     {
-        Box::new(linux::LinuxBackend)
+        Box::new(linux::LinuxBackend::new())
     }
 }

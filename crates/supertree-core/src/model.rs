@@ -1,21 +1,49 @@
 use std::path::Path;
 
 use crate::util::{
-    Res, fail, kv_one, kv_optional_u32, kv_read, kv_u32, kv_u64, kv_write, validate_line,
+    Res, fail, fingerprint_step, kv_one, kv_optional_u32, kv_read, kv_u32, kv_u64, kv_write,
+    validate_line,
 };
 
 pub const POOL_DEPTH_MAX: u32 = 16;
 pub const WARM_STEPS_MAX: usize = 64;
+pub const WATCH_PATHS_MAX: usize = 64;
 pub const COPY_PATHS_MAX: usize = 64;
 pub const TRASH_KEEP_DAYS_DEFAULT: u32 = 7;
 pub const TRASH_KEEP_DAYS_MAX: u32 = 3650;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarmStep {
+    pub command: String,
+    pub watch: Vec<String>,
+}
+
+impl WarmStep {
+    pub fn command(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            watch: Vec::new(),
+        }
+    }
+
+    pub fn with_watch(command: impl Into<String>, watch: &[&str]) -> Self {
+        Self {
+            command: command.into(),
+            watch: watch.iter().map(|path| (*path).to_string()).collect(),
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        fingerprint_step(&self.command, &self.watch)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
     pub base: String,
     pub image_size: String,
     pub pool_depth: u32,
-    pub warm_steps: Vec<String>,
+    pub warm_steps: Vec<WarmStep>,
     pub copy_paths: Vec<String>,
     pub trash_keep_days: u32,
 }
@@ -28,11 +56,17 @@ impl Config {
         let image_size = kv_one(&pairs, "image_size")?;
         let pool_depth = kv_u32(&pairs, "pool")?;
         validate_pool_depth(pool_depth)?;
-        let warm_steps: Vec<String> = pairs
-            .iter()
-            .filter(|(key, _)| key == "warm")
-            .map(|(_, value)| value.clone())
-            .collect();
+        let mut warm_steps: Vec<WarmStep> = Vec::new();
+        for (key, value) in &pairs {
+            if key == "warm" {
+                warm_steps.push(WarmStep::command(value.clone()));
+            } else if key == "watch" {
+                let Some(step) = warm_steps.last_mut() else {
+                    return fail("watch entry appears before its warm step");
+                };
+                step.watch.push(value.clone());
+            }
+        }
         validate_warm_steps(&warm_steps)?;
         let copy_paths: Vec<String> = pairs
             .iter()
@@ -65,7 +99,10 @@ impl Config {
             ("trash_keep_days", self.trash_keep_days.to_string()),
         ];
         for step in &self.warm_steps {
-            pairs.push(("warm", step.clone()));
+            pairs.push(("warm", step.command.clone()));
+            for watch in &step.watch {
+                pairs.push(("watch", watch.clone()));
+            }
         }
         for path_value in &self.copy_paths {
             pairs.push(("copy", path_value.clone()));
@@ -81,12 +118,20 @@ pub fn validate_pool_depth(depth: u32) -> Res<()> {
     Ok(())
 }
 
-pub fn validate_warm_steps(steps: &[String]) -> Res<()> {
+pub fn validate_warm_steps(steps: &[WarmStep]) -> Res<()> {
     if steps.len() > WARM_STEPS_MAX {
         return fail(format!("at most {WARM_STEPS_MAX} warm steps are allowed"));
     }
     for step in steps {
-        validate_line(step, "warm step")?;
+        validate_line(&step.command, "warm step")?;
+        if step.watch.len() > WATCH_PATHS_MAX {
+            return fail(format!(
+                "at most {WATCH_PATHS_MAX} watch paths are allowed per warm step"
+            ));
+        }
+        for path in &step.watch {
+            validate_line(path, "watch path")?;
+        }
     }
     Ok(())
 }
@@ -132,6 +177,7 @@ pub struct GoldenMeta {
     pub commit: String,
     pub base: String,
     pub created_at: u64,
+    pub step_hashes: Vec<String>,
 }
 
 impl GoldenMeta {
@@ -147,21 +193,27 @@ impl GoldenMeta {
             commit: kv_one(&pairs, "commit")?,
             base: kv_one(&pairs, "base")?,
             created_at: kv_u64(&pairs, "created_at")?,
+            step_hashes: pairs
+                .iter()
+                .filter(|(key, _)| key == "step_hash")
+                .map(|(_, value)| value.clone())
+                .collect(),
         })
     }
 
     pub fn save(&self, path: &Path) -> Res<()> {
         assert!(path.is_absolute());
         assert!(self.generation >= 1);
-        kv_write(
-            path,
-            &[
-                ("generation", self.generation.to_string()),
-                ("commit", self.commit.clone()),
-                ("base", self.base.clone()),
-                ("created_at", self.created_at.to_string()),
-            ],
-        )
+        let mut pairs: Vec<(&str, String)> = vec![
+            ("generation", self.generation.to_string()),
+            ("commit", self.commit.clone()),
+            ("base", self.base.clone()),
+            ("created_at", self.created_at.to_string()),
+        ];
+        for hash in &self.step_hashes {
+            pairs.push(("step_hash", hash.clone()));
+        }
+        kv_write(path, &pairs)
     }
 }
 

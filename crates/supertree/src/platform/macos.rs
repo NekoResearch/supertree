@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use supertree_core::backend::Backend;
+use supertree_core::backend::{Backend, GoldenStart};
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
 use supertree_core::util::{Res, command_timeout, fail, run_command};
@@ -240,7 +240,13 @@ impl Backend for MacBackend {
         Ok(())
     }
 
-    fn golden_begin(&self, repo: &Repo, config: &Config, generation: u32) -> Res<PathBuf> {
+    fn golden_begin(
+        &self,
+        repo: &Repo,
+        config: &Config,
+        generation: u32,
+        fresh: bool,
+    ) -> Res<GoldenStart> {
         assert!(generation >= 1);
         let mount = golden_mount(repo);
         if is_mounted(&mount) {
@@ -250,10 +256,19 @@ impl Backend for MacBackend {
             fs::remove_dir_all(&mount).map_err(|e| format!("remove {}: {e}", mount.display()))?;
         }
         let image = golden_image(repo, generation);
-        create_sparse_image(&image, &config.image_size)?;
+        let previous = generation > 1 && !fresh && golden_image(repo, generation - 1).is_file();
+        let derived = previous && generation > 1;
+        if derived {
+            clone_image_file(&golden_image(repo, generation - 1), &image)?;
+        } else {
+            create_sparse_image(&image, &config.image_size)?;
+        }
         attach(&image, &mount)?;
         write_never_index(&mount)?;
-        Ok(mount)
+        Ok(GoldenStart {
+            root: mount,
+            derived,
+        })
     }
 
     fn golden_seal(&self, repo: &Repo, _generation: u32) -> Res<()> {

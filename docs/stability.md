@@ -21,15 +21,20 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   storage and never recreate removed state.
 - Toolchain warm-step auto-detection for common JavaScript, Python, Ruby, Go, and PHP
   lockfiles when `--warm` is not provided, with `--no-detect` opt-out.
+- Incremental refresh with `--watch` paths and derived golden storage; `--full` forces
+  fresh storage and reruns all steps. Linux falls back to directory copies on any
+  filesystem when btrfs is unavailable.
 - Single-user concurrency: repo, pool, refresh, per-entry reap and creation locks guard
   state transitions; parallel `new` stress passed in tests.
 
 ## Known gaps that are not blockers for personal use
 
-- Warm steps rerun in full on `refresh`; incremental watch-path skipping is not implemented.
+- Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback is not
+  copy-on-write and is slow on large repos.
 - No checkpoints/rewind, TUI, desktop app, or editor/agent harness hooks beyond the bundled
   agent skill.
-- Linux without btrfs/sudo has no fallback backend; use a btrfs-backed repo/VM for now.
+- Linux btrfs remains the recommended backend; the directory fallback works on ext4
+  without privileges but copies files.
 - macOS 26 ASIF attach path is untested; classic sparseimages are used.
 - `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
 - In-flight `new`/`fork` are protected by creating locks; orphan branches left if a

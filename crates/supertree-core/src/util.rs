@@ -61,6 +61,9 @@ pub fn validate_line(value: &str, label: &str) -> Res<()> {
     if value.contains('\n') || value.contains('\r') {
         return fail(format!("{label} must not contain a newline"));
     }
+    if value.contains('\0') {
+        return fail(format!("{label} must not contain a NUL byte"));
+    }
     Ok(())
 }
 
@@ -137,6 +140,26 @@ pub fn kv_u32(pairs: &[(String, String)], key: &str) -> Res<u32> {
         .parse()
         .map_err(|_| format!("`{key}` is not a number: {raw}"))?;
     Ok(value)
+}
+
+pub fn fingerprint_step(command: &str, watch: &[String]) -> String {
+    assert!(!command.is_empty());
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in command.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^= 0xff;
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    for path in watch {
+        for byte in path.bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xfe;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 pub fn short(commit: &str) -> &str {

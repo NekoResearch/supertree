@@ -18,8 +18,11 @@ Design, benchmarks, fault model, and property tests: [docs/design.md](docs/desig
 
 - macOS with `hdiutil` and APFS (tested on macOS 15.4), or Linux with `btrfs-progs`
   (`btrfs`, `mkfs.btrfs`) and mounting support.
-- Linux mounts one btrfs loop image per repo at `<repo>.supertree`. The first mount needs
-  root through direct `mount`, an `/etc/fstab` entry with `user`, or `sudo -n`. See
+- Linux prefers one btrfs loop image per repo at `<repo>.supertree`. The first mount needs
+  root through direct `mount`, an `/etc/fstab` entry with `user`, or `sudo -n`. If btrfs
+  tools or mount permissions are unavailable, supertree automatically falls back to a
+  directory-copy backend on any filesystem (including ext4) with no privileges; force it
+  with `SUPERTREE_BACKEND=dir` or force btrfs errors with `SUPERTREE_BACKEND=btrfs`. See
   [docs/design.md](docs/design.md#linux-backend).
 - `git` 2.31 or newer (`rev-parse --path-format=absolute`)
 - Rust 1.88+ to build (no third-party crates)
@@ -48,8 +51,8 @@ cd "$wt"
 ## Commands
 
 ```
-supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
-              [--trash-keep-days <n>] [--no-detect]
+supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
+              [--copy <path>]... [--trash-keep-days <n>] [--no-detect]
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
@@ -58,15 +61,17 @@ supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
 supertree mount [name]
-supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
-                 [--trash-keep-days <n>]
+supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
+                 [--copy <path>]... [--trash-keep-days <n>] [--full]
 supertree gc
 supertree deinit
 ```
 
 - `init` builds golden generation 1: detached worktree at the base branch inside new
   copy-on-write storage, copies configured local `--copy` files if present, then runs
-  each `--warm` command in order. Without `--warm`, supertree detects common lockfiles
+  each `--warm` command in order. `--watch <path>` after a `--warm` step records git
+  paths used to skip that step on incremental refreshes. Without `--warm`, supertree
+  detects common lockfiles
   and installed package managers (`pnpm`, `yarn`, `npm`, `bun`, `uv`, `poetry`, `bundle`,
   `go`, `composer`) and adds their install step; pass `--no-detect` to disable that.
   Without `--base`, the base is `origin/HEAD` if present, else `main`, `master`, or the
@@ -104,9 +109,12 @@ supertree deinit
   preserved. If multiple trashed clones share a name, pass the id from `supertree trash`.
 - `mount [name]` reattaches one macOS clone or remounts the Linux repo volume so clones
   are visible again after a reboot.
-- `refresh` rebuilds the golden storage as the next generation from stored config, runs
-  all warm steps again, swaps the current generation, removes the old one, and replaces
-  stale pool slots. Existing clones are untouched.
+- `refresh` derives the next golden generation from the previous golden storage, resets
+  the tracked worktree to the configured base while preserving ignored warm outputs, and
+  runs only warm steps whose watch paths changed since the previous golden commit (or
+  whose definition changed). Steps without `--watch` always rerun. `--full` builds a
+  fresh golden storage and reruns every warm step. The swap is atomic, old storage is
+  removed, and stale pool slots are replaced. Existing clones are untouched.
 - `deinit` removes state, pool slots, and the empty clone root. It refuses while clones or
   retained trash entries exist; run `supertree trash empty` first.
 
@@ -186,20 +194,29 @@ mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/
 
 Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
 
+## Incremental refresh and fallback
+
+`refresh` derives from the previous golden storage (macOS clonefile image, Linux btrfs
+snapshot, or directory copy fallback), resets the worktree to the configured base, and
+skips `--warm` steps whose watch paths are unchanged between the two golden commits.
+`refresh --full` builds fresh storage and reruns all steps. On Linux, if btrfs cannot be
+prepared, supertree stores `dir` in `.git/supertree/backend` and uses directory copies.
+
 ## Stability
 
 See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
 
-## Limitations in 0.4
+## Limitations in 0.5
 
-- Linux needs `btrfs-progs` plus permission to mount the per-repo btrfs image once
-  (root, fstab, or `sudo -n`). There is no unprivileged ext4 fallback.
+- Linux falls back to full directory copies when btrfs is unavailable; that path is
+  correct but not copy-on-write and is slow on large repos. There is no XFS reflink
+  backend yet.
 - macOS 26 ASIF images are not used; macOS uses classic sparseimages.
 - Disk usage is approximate and backend-specific (`du` above).
 - `--existing` cannot check out a branch already active in another worktree; detached
   clones are not supported.
-- Warm commands rerun in full on `refresh`; auto-detection exists only at `init`, and
-  there is no incremental warm input hashing yet.
+- Incremental refresh relies on git path diffs of configured `--watch` paths; steps
+  without watches always rerun. Auto-detection only runs at `init`.
 - `--copy` handles files and symlinks only, not directories or glob patterns.
 - Trash auto-expires only when `supertree gc` runs; there is no background service yet.
 - Fork requires the source clone to be mounted.

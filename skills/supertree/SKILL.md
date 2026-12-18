@@ -55,8 +55,8 @@ that do not make a good directory name.
 ## Commands
 
 ```text
-supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
-              [--trash-keep-days <n>] [--no-detect]
+supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
+              [--copy <path>]... [--trash-keep-days <n>] [--no-detect]
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
@@ -65,8 +65,8 @@ supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
 supertree mount [name]
-supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--copy <path>]...
-                 [--trash-keep-days <n>]
+supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
+                 [--copy <path>]... [--trash-keep-days <n>] [--full]
 supertree gc
 supertree deinit
 ```
@@ -100,9 +100,12 @@ supertree deinit
   if deleted), and any uncommitted changes. Use the id when names collide.
 - `mount [name]`: reattach detached clones after a reboot. On Linux this mounts the
   per-repo btrfs image; on macOS it attaches the clone image.
-- `refresh`: rebuild the golden storage from the stored config, rerun all warm commands,
-  swap generations, and replace pool entries. Existing clones are untouched. Run it after
-  the base branch moves if new worktrees should start from the new commit.
+- `refresh`: derive the next golden generation from the previous storage, reset tracked
+  files to the base while preserving ignored warm outputs, skip warm steps whose `--watch`
+  paths did not change since the previous golden commit, swap generations, and replace
+  pool entries. `--full` builds fresh storage and reruns every warm step. Existing clones
+  are untouched. Run it after the base branch moves if new worktrees should start from the
+  new commit.
 - `gc`: settle/retry trash, purge trash older than `trash_keep_days`, clean interrupted
   new/fork leftovers and stale pool slots, and retry busy macOS detach.
 - `deinit`: remove state, pool entries, and the empty clone root. Refuses while clones or
@@ -137,9 +140,11 @@ supertree deinit
   upstream.
 - `supertree ls` reports `detached` after a reboot or manual unmount; run
   `supertree mount` or `supertree mount <name>` before using those clones.
-- On Linux, `supertree` needs `btrfs-progs` and permission to mount the per-repo btrfs
-  image at `<repo>.supertree` (root, `/etc/fstab` entry, or `sudo -n`). If mount fails,
-  report the command supertree prints rather than rewriting storage logic.
+- On Linux, `supertree` prefers btrfs with mount permission (root, `/etc/fstab`, or
+  `sudo -n`). If btrfs is unavailable it falls back to directory copies automatically
+  (`SUPERTREE_BACKEND=dir` forces that mode); report the warning to the user because the
+  fallback is not copy-on-write. If a mount fails while forcing btrfs, report the command
+  supertree prints rather than rewriting storage logic.
 
 ## Platform notes
 
@@ -147,7 +152,8 @@ supertree deinit
   detach on removal.
 - Linux uses one btrfs image per repo at `<repo>/.git/supertree/pool.btrfs` mounted at
   `<repo>.supertree`; golden, pool slots, clones, and hidden trash are btrfs subvolumes.
-  Clones are available whenever the one repo volume is mounted.
+  Clones are available whenever the one repo volume is mounted. Without btrfs access,
+  Linux falls back to plain directory copies recorded in `.git/supertree/backend`.
 - State lives in `<repo>/.git/supertree/`. Worktrees live at
   `<repo>.supertree/<name>/<repo>`.
 - `supertree new` works from inside an existing supertree clone as well as from the main
@@ -172,8 +178,8 @@ supertree deinit
 
 - macOS and Linux only; no Windows backend.
 - New branches and `--existing` branches only; no detached HEAD checkout.
-- Warm steps rerun fully on `refresh`; init auto-detects common lockfiles, but there is no
-  incremental warm hash skipping yet.
+- Incremental warm skipping depends on configured `--watch` paths; steps without watches
+  always rerun. Init auto-detects common lockfiles and their watch paths.
 - `--copy` handles files and symlinks, not directories or globs.
 - Trash expires only when `supertree gc` runs; run `supertree trash empty` for immediate
   cleanup.

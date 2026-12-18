@@ -141,6 +141,29 @@ fn supertree_ok(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+#[cfg(target_os = "linux")]
+fn supertree_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(bin());
+    command.current_dir(cwd).args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command
+        .output()
+        .unwrap_or_else(|e| panic!("spawn supertree {args:?}: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn supertree_ok_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+    let output = supertree_with_env(cwd, args, envs);
+    assert!(
+        output.status.success(),
+        "supertree {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
 fn make_repo(sandbox: &Sandbox) -> PathBuf {
     let repo = sandbox.root.join("demo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -535,4 +558,191 @@ fn copy_existing_base_fork_and_trash_restore_by_id() {
     }
     assert!(supertree(&repo, &["trash", "empty"]).status.success());
     assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
+fn incremental_refresh_and_full_refresh_cli() {
+    let sandbox = Sandbox::new("incremental");
+    let repo = make_repo(&sandbox);
+    fs::write(repo.join("src/b.txt"), "b1\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "add b"]).status.success());
+    let init = supertree(
+        &repo,
+        &[
+            "init",
+            "--size",
+            "2g",
+            "--pool",
+            "1",
+            "--warm",
+            "mkdir -p node_modules && printf 1 >> node_modules/package-count && echo installed > node_modules/x.js",
+            "--watch",
+            "src/b.txt",
+            "--warm",
+            "printf 1 >> node_modules/build-count && echo build > node_modules/build.txt",
+            "--watch",
+            "src/a.txt",
+        ],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let first = PathBuf::from(supertree_ok(&repo, &["new", "first"]));
+    assert_eq!(
+        fs::read_to_string(first.join("node_modules/package-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("node_modules/build-count")).unwrap(),
+        "1"
+    );
+    assert!(
+        supertree(&repo, &["rm", "first", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+
+    fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "change a"]).status.success());
+    let refresh = supertree(&repo, &["refresh"]);
+    assert!(
+        refresh.status.success(),
+        "refresh failed: {}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let after = PathBuf::from(supertree_ok(&repo, &["new", "after"]));
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/package-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/build-count")).unwrap(),
+        "11"
+    );
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/build.txt")).unwrap(),
+        "build\n"
+    );
+    assert_eq!(fs::read_to_string(after.join("src/a.txt")).unwrap(), "v2\n");
+    assert_eq!(git_ok(&after, &["status", "--porcelain"]), "");
+    assert!(
+        supertree(&repo, &["rm", "after", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+
+    let full = supertree(&repo, &["refresh", "--full"]);
+    assert!(
+        full.status.success(),
+        "full refresh failed: {}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let clean = PathBuf::from(supertree_ok(&repo, &["new", "clean"]));
+    assert_eq!(
+        fs::read_to_string(clean.join("node_modules/package-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(clean.join("node_modules/build-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(clean.join("node_modules/build.txt")).unwrap(),
+        "build\n"
+    );
+    assert!(
+        supertree(&repo, &["rm", "clean", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    let deinit = supertree(&repo, &["deinit"]);
+    assert!(
+        deinit.status.success(),
+        "deinit failed: {}",
+        String::from_utf8_lossy(&deinit.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn directory_fallback_backend_lifecycle() {
+    let sandbox = Sandbox::new("dirbackend");
+    let repo = make_repo(&sandbox);
+    let envs = [("SUPERTREE_BACKEND", "dir")];
+    let clone_root = sandbox.root.join("demo.supertree");
+    assert!(
+        supertree_with_env(
+            &repo,
+            &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+            &envs
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join(".git/supertree/backend"))
+            .unwrap()
+            .trim(),
+        "dir"
+    );
+    let first = PathBuf::from(supertree_ok_with_env(&repo, &["new", "first"], &envs));
+    assert_eq!(first, clone_root.join("first/demo"));
+    assert_eq!(git_ok(&first, &["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(first.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    let du = supertree_ok_with_env(&repo, &["du"], &envs);
+    assert!(du.contains("first"));
+    fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "c2"]).status.success());
+    assert!(
+        supertree_with_env(&repo, &["refresh"], &envs)
+            .status
+            .success()
+    );
+    let second = PathBuf::from(supertree_ok_with_env(&repo, &["new", "second"], &envs));
+    assert_eq!(
+        fs::read_to_string(second.join("src/a.txt")).unwrap(),
+        "v2\n"
+    );
+    let fork = PathBuf::from(supertree_ok_with_env(
+        &repo,
+        &["fork", "second", "fork-branch", "--name", "fork1"],
+        &envs,
+    ));
+    assert_eq!(fs::read_to_string(fork.join("src/a.txt")).unwrap(), "v2\n");
+    assert!(
+        supertree_with_env(&repo, &["rm", "fork1", "--force"], &envs)
+            .status
+            .success()
+    );
+    let restored = PathBuf::from(supertree_ok_with_env(&repo, &["restore", "fork1"], &envs));
+    assert_eq!(restored, fork);
+    for name in ["first", "second", "fork1"] {
+        assert!(
+            supertree_with_env(&repo, &["rm", name, "--force", "--delete-branch"], &envs)
+                .status
+                .success()
+        );
+    }
+    assert!(
+        supertree_with_env(&repo, &["trash", "empty"], &envs)
+            .status
+            .success()
+    );
+    assert!(
+        supertree_with_env(&repo, &["deinit"], &envs)
+            .status
+            .success()
+    );
+    assert!(!repo.join(".git/supertree").exists());
 }

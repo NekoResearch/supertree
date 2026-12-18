@@ -4,6 +4,11 @@ use crate::model::{Config, GoldenMeta};
 use crate::repo::Repo;
 use crate::util::Res;
 
+pub struct GoldenStart {
+    pub root: PathBuf,
+    pub derived: bool,
+}
+
 pub trait Backend {
     fn name(&self) -> &'static str;
 
@@ -12,7 +17,13 @@ pub trait Backend {
     fn volume_available(&self, repo: &Repo) -> bool;
     fn teardown_volume(&self, repo: &Repo) -> Res<()>;
 
-    fn golden_begin(&self, repo: &Repo, config: &Config, generation: u32) -> Res<PathBuf>;
+    fn golden_begin(
+        &self,
+        repo: &Repo,
+        config: &Config,
+        generation: u32,
+        fresh: bool,
+    ) -> Res<GoldenStart>;
     fn golden_seal(&self, repo: &Repo, generation: u32) -> Res<()>;
     fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()>;
     fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()>;

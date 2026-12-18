@@ -10,6 +10,7 @@ use supertree_core::clone;
 use supertree_core::gc;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
+use supertree_core::model::WarmStep;
 use supertree_core::pool;
 use supertree_core::repo::Repo;
 use supertree_core::task::Tasks;
@@ -61,10 +62,10 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.4.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.5.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
-    out.push_str("                 [--warm <cmd>]... [--copy <path>]...\n");
+    out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
     out.push_str("                 [--trash-keep-days <n>] [--no-detect]\n");
     out.push_str("  supertree new <branch> [--name <name>] [--base <ref>] [--existing]\n");
     out.push_str("  supertree fork <source> <branch> [--name <name>]\n");
@@ -75,8 +76,8 @@ fn usage() -> String {
     out.push_str("  supertree restore <name|id>\n");
     out.push_str("  supertree mount [name]\n");
     out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
-    out.push_str("                    [--warm <cmd>]... [--copy <path>]...\n");
-    out.push_str("                    [--trash-keep-days <n>]\n");
+    out.push_str("                    [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
+    out.push_str("                    [--trash-keep-days <n>] [--full]\n");
     out.push_str("  supertree du\n");
     out.push_str("  supertree gc\n");
     out.push_str("  supertree deinit\n");
@@ -350,8 +351,18 @@ fn parse_build_options(args: &[String]) -> Res<BuildOptions> {
             }
             "--warm" => {
                 let value = take_value(args, &mut index, flag)?.to_string();
-                opts.warm_steps.get_or_insert_with(Vec::new).push(value);
+                opts.warm_steps
+                    .get_or_insert_with(Vec::new)
+                    .push(WarmStep::command(value));
             }
+            "--watch" => {
+                let value = take_value(args, &mut index, flag)?.to_string();
+                let Some(step) = opts.warm_steps.as_mut().and_then(|steps| steps.last_mut()) else {
+                    return fail("--watch must follow a --warm step");
+                };
+                step.watch.push(value);
+            }
+            "--full" => opts.full = true,
             "--copy" => {
                 let value = take_value(args, &mut index, flag)?.to_string();
                 opts.copy_paths.get_or_insert_with(Vec::new).push(value);

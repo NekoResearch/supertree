@@ -4,7 +4,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use supertree_core::backend::Backend;
+use supertree_core::backend::{Backend, GoldenStart};
 use supertree_core::clone;
 use supertree_core::gc;
 use supertree_core::git;
@@ -12,8 +12,8 @@ use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::lock::FileLock;
 use supertree_core::model::{
-    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, validate_copy_paths, validate_pool_depth,
-    validate_trash_keep_days, validate_warm_steps,
+    CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, WarmStep, validate_copy_paths,
+    validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
 };
 use supertree_core::pool;
 use supertree_core::repo::{Repo, sanitize_name, validate_name};
@@ -251,7 +251,13 @@ impl Backend for SimBackend {
         Ok(())
     }
 
-    fn golden_begin(&self, repo: &Repo, _config: &Config, generation: u32) -> Res<PathBuf> {
+    fn golden_begin(
+        &self,
+        repo: &Repo,
+        _config: &Config,
+        generation: u32,
+        fresh: bool,
+    ) -> Res<GoldenStart> {
         if self.fail_golden_begin.replace(false) {
             return fail("simulated golden begin failure");
         }
@@ -259,8 +265,17 @@ impl Backend for SimBackend {
         fs::create_dir_all(&parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         let path = Self::golden_dir(repo, generation);
         remove_dir_if_exists(&path)?;
-        fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
-        Ok(path)
+        let previous = generation > 1 && !fresh && Self::golden_dir(repo, generation - 1).is_dir();
+        let derived = previous && generation > 1;
+        if derived {
+            copy_tree(&Self::golden_dir(repo, generation - 1), &path)?;
+        } else {
+            fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        }
+        Ok(GoldenStart {
+            root: path,
+            derived,
+        })
     }
 
     fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
@@ -451,9 +466,10 @@ fn init_sim(repo: &Repo, pool_depth: u32) {
             base: None,
             image_size: None,
             pool_depth: Some(pool_depth),
-            warm_steps: Some(vec![WARM.to_string()]),
+            warm_steps: Some(vec![WarmStep::command(WARM)]),
             copy_paths: None,
             trash_keep_days: None,
+            full: false,
             no_detect: false,
         },
     )
@@ -577,7 +593,13 @@ fn config_and_meta_roundtrip_property() {
         let mut warm_steps = Vec::new();
         for index in 0..warm_count {
             let inner = rng.pick(&["echo hi", "a=b", "make -j8", "x"]);
-            warm_steps.push(format!("{inner} # {index}"));
+            let mut step = WarmStep::command(format!("{inner} # {index}"));
+            let watch_count = rng.below(4) as usize;
+            for watch_index in 0..watch_count {
+                let watch = rng.pick(&["package.json", "src/a.txt", "a=b.lock", "dir/*.js"]);
+                step.watch.push(format!("{watch}.{watch_index}"));
+            }
+            warm_steps.push(step);
         }
         let copy_count = rng.below(4) as usize;
         let mut copy_paths = Vec::new();
@@ -610,11 +632,17 @@ fn config_and_meta_roundtrip_property() {
 
         let generation = (rng.below(1000) + 1) as u32;
         let commit = format!("{:040x}", rng.next());
+        let step_hashes: Vec<String> = config
+            .warm_steps
+            .iter()
+            .map(|step| step.fingerprint())
+            .collect();
         let golden = GoldenMeta {
             generation,
             commit: commit.clone(),
             base: config.base.clone(),
             created_at: rng.next(),
+            step_hashes: step_hashes.clone(),
         };
         let golden_path = root.at(&[&format!("golden-{iteration}")]);
         golden.save(&golden_path).unwrap();
@@ -623,6 +651,7 @@ fn config_and_meta_roundtrip_property() {
         assert_eq!(golden_loaded.commit, golden.commit);
         assert_eq!(golden_loaded.base, golden.base);
         assert_eq!(golden_loaded.created_at, golden.created_at);
+        assert_eq!(golden_loaded.step_hashes, step_hashes);
 
         let pool_meta = PoolMeta {
             generation,
@@ -701,10 +730,14 @@ fn kv_rejects_unsafe_values_and_roundtrips() {
     assert!(validate_pool_depth(0).is_err());
     assert!(validate_pool_depth(17).is_err());
     assert!(validate_pool_depth(1).is_ok());
-    let mut too_many = vec!["echo x".to_string(); 65];
+    let mut too_many = vec![WarmStep::command("echo x"); 65];
     assert!(validate_warm_steps(&too_many).is_err());
     too_many.clear();
     assert!(validate_warm_steps(&too_many).is_ok());
+    assert!(validate_warm_steps(&[WarmStep::with_watch("echo x", &["a"])]).is_ok());
+    let mut too_many_watch = WarmStep::command("echo x");
+    too_many_watch.watch = vec!["a".to_string(); 65];
+    assert!(validate_warm_steps(&[too_many_watch]).is_err());
     assert!(validate_copy_paths(&[".env".to_string(), "config/local".to_string()]).is_ok());
     assert!(validate_copy_paths(&["/etc/passwd".to_string()]).is_err());
     assert!(validate_copy_paths(&["../secret".to_string()]).is_err());
@@ -908,7 +941,7 @@ fn failed_init_rolls_back_and_allows_retry() {
         &repo,
         &backend,
         BuildOptions {
-            warm_steps: Some(vec!["echo boom >&2; exit 7".to_string()]),
+            warm_steps: Some(vec![WarmStep::command("echo boom >&2; exit 7")]),
             ..Default::default()
         },
     )
@@ -924,7 +957,7 @@ fn failed_init_rolls_back_and_allows_retry() {
         &backend,
         BuildOptions {
             pool_depth: Some(1),
-            warm_steps: Some(vec![WARM.to_string()]),
+            warm_steps: Some(vec![WarmStep::command(WARM)]),
             ..Default::default()
         },
     )
@@ -1116,7 +1149,7 @@ fn copy_paths_copy_fresh_from_main_checkout() {
             &backend,
             BuildOptions {
                 pool_depth: Some(1),
-                warm_steps: Some(vec![WARM.to_string()]),
+                warm_steps: Some(vec![WarmStep::command(WARM)]),
                 copy_paths: Some(vec![".env.local".to_string()]),
                 ..Default::default()
             },
@@ -1464,7 +1497,11 @@ fn toolchain_detection_property() {
                 _ => false,
             }
         };
-        let detected = supertree_core::local::detect_warm_steps_with(&dir, &tool_on);
+        let detected_steps = supertree_core::local::detect_warm_steps_with(&dir, &tool_on);
+        let detected: Vec<String> = detected_steps
+            .iter()
+            .map(|step| step.command.clone())
+            .collect();
         let js_detected = detected.iter().any(|cmd| {
             cmd.starts_with("pnpm ")
                 || cmd.starts_with("yarn ")
@@ -1489,4 +1526,102 @@ fn toolchain_detection_property() {
         assert!(detected.len() <= 8);
         assert!(detected.iter().all(|cmd| !cmd.contains('\n')));
     }
+}
+
+#[test]
+fn incremental_refresh_skips_only_unchanged_watched_steps() {
+    let root = TempRoot::new("incremental");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    fs::write(repo.main_root.join("src/b.txt"), "b1\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "add b"]).is_ok());
+    let steps = vec![
+        WarmStep::with_watch(
+            "mkdir -p node_modules && printf 1 >> node_modules/package-count && echo installed > node_modules/x.js",
+            &["src/b.txt"],
+        ),
+        WarmStep::with_watch(
+            "printf 1 >> node_modules/build-count && echo build > node_modules/build.txt",
+            &["src/a.txt"],
+        ),
+    ];
+    golden::init(
+        &repo,
+        &backend,
+        BuildOptions {
+            pool_depth: Some(1),
+            warm_steps: Some(steps),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let first = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta")).unwrap();
+    assert_eq!(first.step_hashes.len(), 2);
+    let initial = clone::new_clone(&repo, &backend, &tasks, "initial", None).unwrap();
+    assert_eq!(
+        fs::read_to_string(initial.join("node_modules/package-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(initial.join("node_modules/build-count")).unwrap(),
+        "1"
+    );
+    trash::remove(&repo, &backend, &tasks, "initial", false, true).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+
+    fs::write(repo.main_root.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "change watched a"]).is_ok());
+    let refreshed = golden::refresh(&repo, &backend, BuildOptions::default()).unwrap();
+    assert_eq!(refreshed.generation, 2);
+    assert_eq!(refreshed.step_hashes, first.step_hashes);
+    let after = clone::new_clone(&repo, &backend, &tasks, "after", None).unwrap();
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/package-count")).unwrap(),
+        "1",
+        "unchanged step output must be preserved by derived golden"
+    );
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/build-count")).unwrap(),
+        "11",
+        "changed step must rerun once on top of derived state"
+    );
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/build.txt")).unwrap(),
+        "build\n"
+    );
+    assert_eq!(
+        fs::read_to_string(after.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+    assert_eq!(git::status_porcelain(&after).unwrap(), "");
+    assert_eq!(fs::read_to_string(after.join("src/a.txt")).unwrap(), "v2\n");
+    assert_eq!(fs::read_to_string(after.join("src/b.txt")).unwrap(), "b1\n");
+    trash::remove(&repo, &backend, &tasks, "after", false, true).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+
+    let full = golden::refresh(
+        &repo,
+        &backend,
+        BuildOptions {
+            full: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(full.generation, 3);
+    let clean = clone::new_clone(&repo, &backend, &tasks, "clean", None).unwrap();
+    assert_eq!(
+        fs::read_to_string(clean.join("node_modules/package-count")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(clean.join("node_modules/build-count")).unwrap(),
+        "1"
+    );
+    trash::remove(&repo, &backend, &tasks, "clean", false, true).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    golden::deinit(&repo, &backend).unwrap();
 }
