@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.6)
+## Layered architecture (0.7)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -114,6 +114,19 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.7
+
+- Linux directory fallback files now copy through `copy_file_cow_with`: open source and
+  destination, attempt `ioctl(FICLONE)` sibling clone, and on success apply source
+  permissions and access/modify times; on any reflink error remove the empty destination
+  and fall back to `fs::copy`. `try_reflink` is injectable for tests; a property test
+  loops random file contents through `copy_file_cow` and injects failure to cover the
+  fallback path, and a reflink probe test asserts `FICLONE` succeeds when
+  `SUPERTREE_REQUIRE_REFLINK=1` is set. Directory fallback e2e and Linux verification with
+  `TMPDIR` on a mounted btrfs filesystem exercise real reflinks unprivileged.
+- Limits remain bounded by the 1,000,000 entry copy-tree cap and one reflink attempt per
+  file; no new dependencies.
 
 ## Added in 0.6
 
@@ -319,7 +332,7 @@ not benchmarked yet, only verified functionally.
 
 ## Roadmap
 
-- Linux XFS/btrfs reflink copy fallback (unprivileged CoW without btrfs mounts).
+- Directory-level CoW snapshots on unprivileged Linux (no mounted btrfs image).
 - macOS 26 ASIF attach path once testable.
 - Scheduled background service for auto-refresh and trash expiry (currently explicit `gc`).
 - TUI, desktop app, and agent hooks beyond the bundled skill.

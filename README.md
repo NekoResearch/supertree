@@ -21,9 +21,10 @@ Design, benchmarks, fault model, and property tests: [docs/design.md](docs/desig
 - Linux prefers one btrfs loop image per repo at `<repo>.supertree`. The first mount needs
   root through direct `mount`, an `/etc/fstab` entry with `user`, or `sudo -n`. If btrfs
   tools or mount permissions are unavailable, supertree automatically falls back to a
-  directory-copy backend on any filesystem (including ext4) with no privileges; force it
-  with `SUPERTREE_BACKEND=dir` or force btrfs errors with `SUPERTREE_BACKEND=btrfs`. See
-  [docs/design.md](docs/design.md#linux-backend).
+  directory backend on any filesystem with no privileges. On btrfs or XFS that fallback
+  uses per-file `FICLONE` reflinks so copies are copy-on-write on disk; on ext4 or other
+  filesystems it falls back to byte copies. Force a mode with `SUPERTREE_BACKEND=dir` or
+  `SUPERTREE_BACKEND=btrfs`. See [docs/design.md](docs/design.md#linux-backend).
 - `git` 2.31 or newer (`rev-parse --path-format=absolute`)
 - Rust 1.88+ to build (no third-party crates)
 
@@ -223,15 +224,25 @@ snapshot, directory tree copy), plus the Git admin index/HEAD and branch/head co
 atomically with rollback on failure. `checkpoint-drop` frees storage. `rm` refuses while
 checkpoints exist unless `--force` is used.
 
+## Linux reflink fallback
+
+When the Linux directory backend is active and the repository filesystem supports
+reflinks (btrfs or XFS), every file copy in golden, pool, clone, fork, checkpoint, restore,
+and restore-swap paths uses the `FICLONE` ioctl through `copy_file_cow`, keeping shared
+extents and preserving permissions and timestamps. If `FICLONE` returns any error (for
+example on ext4), it transparently falls back to a regular byte copy. Tests inject clone
+failure to cover fallback, and Linux verification runs the probe with
+`SUPERTREE_REQUIRE_REFLINK=1` on a mounted btrfs filesystem.
+
 ## Stability
 
 See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
 
 ## Limitations in 0.6
 
-- Linux falls back to full directory copies when btrfs is unavailable; that path is
-  correct but not copy-on-write and is slow on large repos. There is no XFS reflink
-  backend yet.
+- Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
+  per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
+  on btrfs, the mounted btrfs backend is much faster.
 - macOS 26 ASIF images are not used; macOS uses classic sparseimages.
 - Disk usage is approximate and backend-specific (`du` above).
 - `--existing` cannot check out a branch already active in another worktree; detached

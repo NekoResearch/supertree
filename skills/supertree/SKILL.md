@@ -166,7 +166,8 @@ supertree deinit
 - Linux uses one btrfs image per repo at `<repo>/.git/supertree/pool.btrfs` mounted at
   `<repo>.supertree`; golden, pool slots, clones, and hidden trash are btrfs subvolumes.
   Clones are available whenever the one repo volume is mounted. Without btrfs access,
-  Linux falls back to plain directory copies recorded in `.git/supertree/backend`.
+  Linux falls back to directory copies recorded in `.git/supertree/backend`; on btrfs/XFS
+  those copies use per-file FICLONE reflinks, on other filesystems byte copies.
 - State lives in `<repo>/.git/supertree/`. Worktrees live at
   `<repo>.supertree/<name>/<repo>`.
 - `supertree new` works from inside an existing supertree clone as well as from the main

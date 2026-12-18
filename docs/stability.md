@@ -23,7 +23,8 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   lockfiles when `--warm` is not provided, with `--no-detect` opt-out.
 - Incremental refresh with `--watch` paths and derived golden storage; `--full` forces
   fresh storage and reruns all steps. Linux falls back to directory copies on any
-  filesystem when btrfs is unavailable.
+  filesystem when btrfs is unavailable, using per-file FICLONE reflinks on btrfs/XFS and
+  byte copies elsewhere.
 - Checkpoints and rewind with rollback on restore failure, reusable checkpoints, branch
   mismatch refusal, cleanup on rm/force/gc/deinit, and racy restored-index marking so Git
   rechecks content regardless of same-second/same-size timestamps (regression property and
@@ -36,8 +37,8 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 - Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback is not
   copy-on-write and is slow on large repos.
 - No TUI, desktop app, or editor/agent harness hooks beyond the bundled agent skill.
-- Linux btrfs remains the recommended backend; the directory fallback works on ext4
-  without privileges but copies files.
+- Linux btrfs remains the recommended backend for large repos; the directory fallback
+  reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
 - macOS 26 ASIF attach path is untested; classic sparseimages are used.
 - `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
 - In-flight `new`/`fork` are protected by creating locks; orphan branches left if a

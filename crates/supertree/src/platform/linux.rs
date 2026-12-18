@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, FileTimes, OpenOptions};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,6 +15,11 @@ const IMAGE_FILE: &str = "pool.btrfs";
 const GOLDEN_DIR: &str = ".supertree-golden";
 const POOL_PREFIX: &str = ".supertree-pool-";
 const SEED_DIR: &str = ".mkfs-root";
+const FICLONE: u64 = 0x4004_9409;
+
+unsafe extern "C" {
+    fn ioctl(fd: i32, request: u64, ...) -> i32;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -91,6 +97,66 @@ fn remove_dir_if_exists(path: &Path) -> Res<()> {
     }
 }
 
+fn try_reflink(source: &fs::File, target: &fs::File) -> std::io::Result<()> {
+    let rc = unsafe { ioctl(target.as_raw_fd(), FICLONE, source.as_raw_fd()) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn copy_file_cow_with(
+    source: &Path,
+    target: &Path,
+    reflink: impl Fn(&fs::File, &fs::File) -> std::io::Result<()>,
+) -> Res<()> {
+    assert!(source.is_absolute());
+    assert!(target.is_absolute());
+    if target.symlink_metadata().is_ok() {
+        return fail(format!("copy target exists: {}", target.display()));
+    }
+    let source_meta =
+        fs::metadata(source).map_err(|e| format!("stat {}: {e}", source.display()))?;
+    if !source_meta.is_file() {
+        return fail(format!("copy source is not a file: {}", source.display()));
+    }
+    let source_file =
+        fs::File::open(source).map_err(|e| format!("open {}: {e}", source.display()))?;
+    let target_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|e| format!("create {}: {e}", target.display()))?;
+    match reflink(&source_file, &target_file) {
+        Ok(()) => {
+            if let Err(error) = target_file.set_permissions(source_meta.permissions()) {
+                drop(target_file);
+                let _ = fs::remove_file(target);
+                return fail(format!("set permissions {}: {error}", target.display()));
+            }
+            if let (Ok(accessed), Ok(modified)) = (source_meta.accessed(), source_meta.modified()) {
+                let times = FileTimes::new()
+                    .set_accessed(accessed)
+                    .set_modified(modified);
+                let _ = target_file.set_times(times);
+            }
+            Ok(())
+        }
+        Err(_) => {
+            drop(target_file);
+            let _ = fs::remove_file(target);
+            fs::copy(source, target)
+                .map_err(|e| format!("copy {} -> {}: {e}", source.display(), target.display()))?;
+            Ok(())
+        }
+    }
+}
+
+fn copy_file_cow(source: &Path, target: &Path) -> Res<()> {
+    copy_file_cow_with(source, target, try_reflink)
+}
+
 fn copy_tree(source: &Path, target: &Path) -> Res<()> {
     assert!(source.is_absolute());
     assert!(target.is_absolute());
@@ -120,13 +186,7 @@ fn copy_tree(source: &Path, target: &Path) -> Res<()> {
                     .map_err(|e| format!("create {}: {e}", destination.display()))?;
                 stack.push((entry.path(), destination));
             } else if kind.is_file() {
-                fs::copy(entry.path(), &destination).map_err(|e| {
-                    format!(
-                        "copy {} -> {}: {e}",
-                        entry.path().display(),
-                        destination.display()
-                    )
-                })?;
+                copy_file_cow(&entry.path(), &destination)?;
             } else if kind.is_symlink() {
                 let link = fs::read_link(entry.path())
                     .map_err(|e| format!("readlink {}: {e}", entry.path().display()))?;
@@ -1477,6 +1537,77 @@ mod tests {
             assert!(bound > 7);
             self.next() % bound
         }
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "supertree-linux-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn copy_file_cow_preserves_content_and_fallback_property() {
+        let base = temp_dir("cow");
+        let mut rng = Rng(0x1122_3344_5566_7788);
+        for iteration in 0..40u32 {
+            let src = base.join(format!("src-{iteration}"));
+            let dst = base.join(format!("dst-{iteration}"));
+            let len = (rng.below(4096) + 1) as usize;
+            let content: Vec<u8> = (0..len)
+                .map(|index| u8::try_from((index + iteration as usize) % 256).unwrap_or(0))
+                .collect();
+            fs::write(&src, &content).unwrap();
+            copy_file_cow(&src, &dst).unwrap();
+            assert_eq!(fs::read(&dst).unwrap(), content);
+            fs::remove_file(&src).unwrap();
+            fs::remove_file(&dst).unwrap();
+        }
+        let src = base.join("src-fallback");
+        let dst = base.join("dst-fallback");
+        fs::write(&src, b"fallback-content").unwrap();
+        copy_file_cow_with(&src, &dst, |_, _| {
+            Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"fallback-content");
+        let existing = base.join("existing");
+        fs::write(&existing, b"keep-me").unwrap();
+        assert!(copy_file_cow(&src, &existing).is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn reflink_probe_respects_required_environment() {
+        let base = temp_dir("probe");
+        let src = base.join("src");
+        let dst = base.join("dst");
+        fs::write(&src, b"reflink-probe").unwrap();
+        let source = fs::File::open(&src).unwrap();
+        let target = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .unwrap();
+        let result = try_reflink(&source, &target);
+        drop(target);
+        if std::env::var_os("SUPERTREE_REQUIRE_REFLINK").is_some() {
+            assert!(
+                result.is_ok(),
+                "FICLONE must succeed when SUPERTREE_REQUIRE_REFLINK is set: {result:?}"
+            );
+        }
+        if result.is_ok() {
+            assert_eq!(fs::read(&dst).unwrap(), b"reflink-probe");
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -62,11 +62,20 @@ fn detach_clone_for_test(clone_root: &Path, clone_mount: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         let _ = clone_mount;
-        Command::new("umount")
-            .arg(clone_root)
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        for attempt in 0..40u32 {
+            let ok = Command::new("umount")
+                .arg(clone_root)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if ok {
+                return true;
+            }
+            if attempt < 39 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        false
     }
 }
 
