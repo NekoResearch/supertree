@@ -10,6 +10,7 @@ pub const POOL_DEPTH_MAX: u32 = 16;
 pub const WARM_STEPS_MAX: usize = 64;
 pub const WATCH_PATHS_MAX: usize = 64;
 pub const COPY_PATHS_MAX: usize = 64;
+pub const COPY_PATH_DEPTH_MAX: u32 = 64;
 pub const TRASH_KEEP_DAYS_DEFAULT: u32 = 7;
 pub const TRASH_KEEP_DAYS_MAX: u32 = 3650;
 
@@ -162,6 +163,14 @@ pub fn validate_copy_paths(paths: &[String]) -> Res<()> {
             if segment.is_empty() || segment == "." || segment == ".." {
                 return fail(format!(
                     "copy path must contain only normal components: {value}"
+                ));
+            }
+            if segment == ".git" {
+                return fail(format!("copy path must not reference .git: {value}"));
+            }
+            if count > COPY_PATH_DEPTH_MAX {
+                return fail(format!(
+                    "copy path must be at most {COPY_PATH_DEPTH_MAX} components: {value}"
                 ));
             }
         }

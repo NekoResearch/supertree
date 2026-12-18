@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.9)
+## Layered architecture (0.10)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -20,7 +20,7 @@ crates/supertree-core/      library, no platform storage calls
   pool.rs                   warm pool slots, refill, claim protocol
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
-  local.rs                  configured local file copy from main checkout
+  local.rs                  configured local file/dir/glob copy from main checkout
   maintenance.rs            locked gc plus conditional golden refresh
   service.rs                LaunchAgent/systemd rendering and validation
   util.rs, lock.rs          atomic files, key-value records, flock
@@ -117,6 +117,27 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.10
+
+- Directory and glob `--copy`. Validation still requires relative normal components and
+  now allows `*`/`?` path segments and `**`, rejects `.git` components, and bounds path
+  depth to 64 components. `local::copy_local_files` resolves literal files, symlinks, or
+  directories directly and expands wildcard patterns iteratively with a bounded stack and
+  sorted directory reads. `**` matches zero or more real directories; wildcard segments
+  match UTF-8 names without following symlinked directories; `.git` entries are skipped at
+  every level. Matches are emitted in `BTreeSet` order, and copies inside an already copied
+  matched directory are skipped.
+- Directory copy uses an explicit stack (no recursion), preserves files, symlinks, empty
+  directories, and merges into existing destination directories while refusing file/
+  directory target type conflicts. Fresh main-checkout contents overwrite destination files
+  as before. Fixed bounds: 4096 copied entries per `copy_local_files` call, 1024 matches
+  per pattern, 65,536 pattern expansion entries/states, and 64 components deep.
+- Tests: new deterministic property tests cover file globs, literal directory recursion
+  with nested/empty dirs and symlink preservation, `**` zero/multi-level matches, missing
+  patterns, `.git` exclusion, overwrite freshness, match/entry/depth bound failures, and
+  glob validation/roundtrip; new real CLI e2e runs directory + glob patterns through init
+  and two clones on macOS and Linux, verifying fresh updates and clean status.
 
 ## Added in 0.9
 
@@ -272,10 +293,10 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   subvolume), copies the source admin index, creates a new branch at the source HEAD, and
   registers a new admin. Commits, staged index, ignored files, and uncommitted changes are
   preserved; source must be mounted.
-- Local file copy. `Config.copy_paths` stores up to 64 relative file/symlink paths
-  (validated segments, no absolute paths, no `.`/`..`). Golden build copies them before
-  warm, and every new/forked clone receives fresh copies from the main checkout for new
-  clones.
+- Local file copy. `Config.copy_paths` stores up to 64 relative copy patterns
+  (validated segments, no absolute paths, no `.`/`..`, files/symlinks/directories and globs
+  since 0.10). Golden build copies them before warm, and every new/forked clone receives
+  fresh copies from the main checkout for new clones.
 - New options. `new --base <ref>` creates a branch at another commit; `new --existing`
   checks out an existing branch not already checked out in a worktree. If the target
   commit differs from the golden commit, `git reset --hard` syncs tracked files and index
@@ -333,7 +354,8 @@ not benchmarked yet, only verified functionally.
   clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
   refresh lock is held or storage is unmounted, background tasks never recreating state
   after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, copy
-  path validation rejecting `a/./b`, restore roundtrip preserving dirty state and
+  path validation rejecting `a/./b` and `.git`, directory/glob copy bounds and safety,
+  restore roundtrip preserving dirty state and
   recreating deleted branches, copy freshness from main, base/existing new modes, and fork
   preserving commits and dirty state.
 
@@ -344,7 +366,7 @@ not benchmarked yet, only verified functionally.
 | Pool depth | 1 to 16, default 1, validated on read and write |
 | Clone name | 64 bytes max, ASCII alphanumeric plus `.`, `_`, `-`, no leading `.` |
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
-| Copy paths | 64 max, relative normal segments only, each at most 4096 bytes |
+| Copy paths | 64 max, relative normal segments only, each at most 4096 bytes, depth 64 components; directory/glob expansion 4096 copied entries per run, 1024 matches per pattern, 65,536 expansion entries/states |
 | Checkpoints | 64 max per clone, label 256 bytes max |
 | Maintenance interval | 5 to 10080 minutes, default 60 |
 | Service identifiers | 16 hex-char repo key; one maintain lock per repo |

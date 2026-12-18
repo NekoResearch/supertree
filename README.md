@@ -85,10 +85,13 @@ supertree deinit
   `go`, `composer`) and adds their install step; pass `--no-detect` to disable that.
   Without `--base`, the base is `origin/HEAD` if present, else `main`, `master`, or the
   current branch. `--pool` is the number of warm clones kept ahead, 1 to 16, default 1.
-  `--size` defaults to `300G`. `--copy` accepts repeatable relative file or symlink paths
-  (for example `.env.local`) and copies their current main checkout contents into the
-  golden worktree and fresh into every new clone. `--trash-keep-days` sets trash expiry
-  in days, default 7, `0` keeps trash forever.
+  `--size` defaults to `300G`. `--copy` accepts repeatable relative files, symlinks,
+  directories, and glob patterns (`*` and `?` within a component, `**` for zero or more
+  directories) and copies their current main checkout contents into the golden worktree
+  and fresh into every new clone. Directories copy recursively (including empty
+  directories and symlinks), matches are sorted, `.git` is skipped, and unmatched patterns
+  are no-ops. `--trash-keep-days` sets trash expiry in days, default 7, `0` keeps trash
+  forever.
 - `new <branch>` creates a new branch at the golden commit (fails if it exists) and a
   clone named after the branch, or `--name`. `--base <ref>` starts the new branch at
   another commit. `--existing` checks out an existing branch that is not already checked
@@ -265,7 +268,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.9
+## Limitations in 0.10
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -276,7 +279,9 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
   clones are not supported.
 - Incremental refresh relies on git path diffs of configured `--watch` paths; steps
   without watches always rerun. Auto-detection only runs at `init`.
-- `--copy` handles files and symlinks only, not directories or glob patterns.
+- `--copy` glob syntax supports `*`, `?`, and `**` only (no bracket classes or brace
+  expansion). Expansion is bounded to 4096 entries per run, 1024 matches per pattern, and
+  64 path components deep.
 - Automatic refresh and trash expiry run through the per-user `supertree service` job
   (LaunchAgent/systemd user timer), not a system daemon; the service must be installed per
   repository. `maintain --refresh` only refreshes when the configured base commit moved.

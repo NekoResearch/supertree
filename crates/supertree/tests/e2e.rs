@@ -854,6 +854,141 @@ fn checkpoint_and_rewind_cli() {
 }
 
 #[test]
+fn copy_directories_and_glob_patterns_cli() {
+    let sandbox = Sandbox::new("copyglob");
+    let repo = make_repo(&sandbox);
+    fs::write(repo.join(".gitignore"), "node_modules/\n.env*\nsecrets/\n").unwrap();
+    assert!(git(&repo, &["add", ".gitignore"]).status.success());
+    assert!(
+        git(&repo, &["commit", "-qm", "ignore local copy sources"])
+            .status
+            .success()
+    );
+    fs::write(repo.join(".env.local"), "A=1\n").unwrap();
+    fs::write(repo.join(".env.staging"), "STAGE=1\n").unwrap();
+    fs::create_dir_all(repo.join("secrets/config/nested")).unwrap();
+    fs::create_dir_all(repo.join("secrets/config/empty")).unwrap();
+    fs::create_dir_all(repo.join("secrets/deep/one")).unwrap();
+    fs::create_dir_all(repo.join("secrets/deep/two")).unwrap();
+    fs::write(repo.join("secrets/config/app.toml"), "app=1\n").unwrap();
+    fs::write(repo.join("secrets/config/nested/n.conf"), "n=1\n").unwrap();
+    fs::write(repo.join("secrets/root.txt"), "root\n").unwrap();
+    fs::write(repo.join("secrets/root2.txt"), "root2\n").unwrap();
+    fs::write(repo.join("secrets/root.log"), "log\n").unwrap();
+    fs::write(repo.join("secrets/top.json"), "top\n").unwrap();
+    fs::write(repo.join("secrets/deep/one/a.json"), "a\n").unwrap();
+    fs::write(repo.join("secrets/deep/two/b.json"), "b\n").unwrap();
+    fs::write(repo.join("secrets/deep/two/c.txt"), "c\n").unwrap();
+    std::os::unix::fs::symlink("../root.txt", repo.join("secrets/config/link")).unwrap();
+    let init = supertree(
+        &repo,
+        &[
+            "init",
+            "--size",
+            "2g",
+            "--pool",
+            "1",
+            "--warm",
+            WARM,
+            "--copy",
+            ".env*",
+            "--copy",
+            "secrets/config",
+            "--copy",
+            "secrets/*.txt",
+            "--copy",
+            "secrets/**/*.json",
+            "--copy",
+            "secrets/missing/*.txt",
+        ],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let first = PathBuf::from(supertree_ok(&repo, &["new", "glob1"]));
+    assert_eq!(
+        fs::read_to_string(first.join(".env.local")).unwrap(),
+        "A=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join(".env.staging")).unwrap(),
+        "STAGE=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/config/app.toml")).unwrap(),
+        "app=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/config/nested/n.conf")).unwrap(),
+        "n=1\n"
+    );
+    assert!(first.join("secrets/config/empty").is_dir());
+    let link = first.join("secrets/config/link");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("../root.txt"));
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/root.txt")).unwrap(),
+        "root\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/root2.txt")).unwrap(),
+        "root2\n"
+    );
+    assert!(!first.join("secrets/root.log").exists());
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/top.json")).unwrap(),
+        "top\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/deep/one/a.json")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/deep/two/b.json")).unwrap(),
+        "b\n"
+    );
+    assert!(!first.join("secrets/deep/two/c.txt").exists());
+    assert_eq!(git_ok(&first, &["status", "--porcelain"]), "");
+
+    fs::write(repo.join(".env.local"), "A=2\n").unwrap();
+    fs::write(repo.join("secrets/config/app.toml"), "app=2\n").unwrap();
+    let second = PathBuf::from(supertree_ok(&repo, &["new", "glob2"]));
+    assert_eq!(
+        fs::read_to_string(second.join(".env.local")).unwrap(),
+        "A=2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(second.join("secrets/config/app.toml")).unwrap(),
+        "app=2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join(".env.local")).unwrap(),
+        "A=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("secrets/config/app.toml")).unwrap(),
+        "app=1\n"
+    );
+    for name in ["glob1", "glob2"] {
+        assert!(
+            supertree(&repo, &["rm", name, "--force", "--delete-branch"])
+                .status
+                .success(),
+            "rm {name}"
+        );
+    }
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
 fn gc_cleans_interrupted_create_branches_cli() {
     use supertree_core::model::CreatingMeta;
 

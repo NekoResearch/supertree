@@ -1,4 +1,4 @@
-# Stability status (0.9.0)
+# Stability status (0.10.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -30,6 +30,12 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   mismatch refusal, cleanup on rm/force/gc/deinit, and racy restored-index marking so Git
   rechecks content regardless of same-second/same-size timestamps (regression property and
   macOS e2e cover the dirty snapshot case).
+- Directory and glob `--copy`: relative literal files, symlinks, and directories copy
+  recursively (empty dirs and symlinks preserved); `*`, `?`, and `**` patterns expand
+  deterministically sorted, skip `.git`, and are bounded to 4096 entries, 1024 matches per
+  pattern, 65,536 expansion states, and 64 components deep. Property tests cover matching,
+  recursion, freshness, safety, and bounds; CLI e2e covers directories and globs on macOS
+  and Linux.
 - Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
   the configured base commit moves; `service install/status/uninstall` manages per-repo
   LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
@@ -49,13 +55,15 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 - In-flight `new`/`fork` are protected by creating locks; if a process crashes, the
   next `gc` deletes the recorded branch only when it is unchanged and not checked out.
   Older orphans without a creating marker are left untouched for manual cleanup.
+- `--copy` supports `*`, `?`, and `**` without bracket classes or brace expansion, and
+  fails rather than silently truncating when expansion exceeds its bounds.
 - External command timeouts kill the direct child; warm commands and their process trees
   are user-managed.
 
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.9.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.10.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
 the known gaps above. Treat Windows, macOS 26 ASIF, directory-level unprivileged Linux CoW
-snapshots, TUI/desktop integrations, and directory/glob `--copy` as future work.
+snapshots, and TUI/desktop integrations as future work.

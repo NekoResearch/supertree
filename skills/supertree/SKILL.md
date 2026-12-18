@@ -85,8 +85,10 @@ supertree deinit
   installed package managers (pnpm, yarn, npm, bun, uv, poetry, bundle, go, composer) are
   detected and their install step runs automatically; `--no-detect` disables detection.
   `--pool` is the number of warm clones kept ready ahead (1 to 16, default 1). `--size`
-  is the sparse image maximum (default `300G`). `--copy` lists relative local file or
-  symlink paths copied fresh from the main checkout into new clones.
+  is the sparse image maximum (default `300G`). `--copy` lists relative local files,
+  symlinks, directories, or glob patterns (`*`, `?`, `**`) copied fresh from the main
+  checkout into new clones; directories copy recursively, `.git` is skipped, and patterns
+  are bounded to 4096 entries/1024 matches/64 components deep.
   `--trash-keep-days` controls trash expiry (default 7, `0` keeps forever).
 - `new <branch>`: create a new branch at the golden commit and a worktree for it. `--base
   <ref>` starts from another commit. `--existing` checks out an existing branch not active
@@ -206,7 +208,9 @@ supertree deinit
 - New branches and `--existing` branches only; no detached HEAD checkout.
 - Incremental warm skipping depends on configured `--watch` paths; steps without watches
   always rerun. Init auto-detects common lockfiles and their watch paths.
-- `--copy` handles files and symlinks, not directories or globs.
+- `--copy` supports `*`, `?`, and `**` only (no bracket classes or braces), skips `.git`,
+  and fails when expansion exceeds 4096 copied entries, 1024 matches per pattern, or 64
+  components deep.
 - Trash expires on `supertree gc` or the installed per-repository `supertree service`
   maintenance job; run `supertree trash empty` for immediate cleanup.
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.

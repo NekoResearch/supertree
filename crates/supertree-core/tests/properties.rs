@@ -11,6 +11,7 @@ use supertree_core::gc;
 use supertree_core::git;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
+use supertree_core::local;
 use supertree_core::lock::FileLock;
 use supertree_core::maintenance;
 use supertree_core::model::{
@@ -677,7 +678,14 @@ fn config_and_meta_roundtrip_property() {
         let copy_count = rng.below(4) as usize;
         let mut copy_paths = Vec::new();
         for index in 0..copy_count {
-            let candidate = rng.pick(&[".env", ".env.local", "secrets/token", "config/local=dev"]);
+            let candidate = rng.pick(&[
+                ".env",
+                ".env.local",
+                "secrets/token",
+                "config/local=dev",
+                "secrets/*.json",
+                "config/**/*.conf",
+            ]);
             copy_paths.push(format!("{candidate}.{index}"));
         }
         let trash_keep_days = if rng.below(4) == 0 {
@@ -811,7 +819,19 @@ fn kv_rejects_unsafe_values_and_roundtrips() {
     let mut too_many_watch = WarmStep::command("echo x");
     too_many_watch.watch = vec!["a".to_string(); 65];
     assert!(validate_warm_steps(&[too_many_watch]).is_err());
-    assert!(validate_copy_paths(&[".env".to_string(), "config/local".to_string()]).is_ok());
+    assert!(
+        validate_copy_paths(&[
+            ".env".to_string(),
+            "config/local".to_string(),
+            "secrets/*.json".to_string(),
+            "secrets/**/*.env".to_string(),
+            "config/file?.txt".to_string(),
+        ])
+        .is_ok()
+    );
+    assert!(validate_copy_paths(&[".git/config".to_string()]).is_err());
+    assert!(validate_copy_paths(&[format!("{}/leaf", "a/".repeat(64))]).is_err());
+    assert!(validate_copy_paths(&["secrets/[abc].txt".to_string()]).is_ok());
     assert!(validate_copy_paths(&["/etc/passwd".to_string()]).is_err());
     assert!(validate_copy_paths(&["../secret".to_string()]).is_err());
     assert!(validate_copy_paths(&["a/./b".to_string()]).is_err());
@@ -1238,6 +1258,147 @@ fn copy_paths_copy_fresh_from_main_checkout() {
     assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
     assert_invariants(&repo, &backend);
     let _ = tasks;
+}
+
+#[test]
+fn copy_directories_and_globs_property() {
+    let root = TempRoot::new("copyglob");
+    let repo = init_repo(&root);
+    let source = &repo.main_root;
+    fs::write(source.join(".env.local"), "A=1\n").unwrap();
+    fs::write(source.join(".env.staging"), "STAGE=1\n").unwrap();
+    fs::create_dir_all(source.join("secrets/config/nested")).unwrap();
+    fs::create_dir_all(source.join("secrets/config/empty")).unwrap();
+    fs::create_dir_all(source.join("secrets/deep/one")).unwrap();
+    fs::create_dir_all(source.join("secrets/deep/two")).unwrap();
+    fs::write(source.join("secrets/config/app.toml"), "app=1\n").unwrap();
+    fs::write(source.join("secrets/config/nested/n.conf"), "n=1\n").unwrap();
+    fs::write(source.join("secrets/root.txt"), "root\n").unwrap();
+    fs::write(source.join("secrets/root2.txt"), "root2\n").unwrap();
+    fs::write(source.join("secrets/root.log"), "log\n").unwrap();
+    fs::write(source.join("secrets/top.json"), "top\n").unwrap();
+    fs::write(source.join("secrets/deep/one/a.json"), "a\n").unwrap();
+    fs::write(source.join("secrets/deep/two/b.json"), "b\n").unwrap();
+    fs::write(source.join("secrets/deep/two/c.txt"), "c\n").unwrap();
+    symlink("../root.txt", source.join("secrets/config/link")).unwrap();
+
+    let destination = root.at(&["dest"]);
+    local::copy_local_files(
+        &repo,
+        &[
+            ".env*".to_string(),
+            "secrets/config".to_string(),
+            "secrets/*.txt".to_string(),
+            "secrets/**/*.json".to_string(),
+            "missing/*.js".to_string(),
+            "missing-literal".to_string(),
+        ],
+        &destination,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(destination.join(".env.local")).unwrap(),
+        "A=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join(".env.staging")).unwrap(),
+        "STAGE=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/config/app.toml")).unwrap(),
+        "app=1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/config/nested/n.conf")).unwrap(),
+        "n=1\n"
+    );
+    assert!(destination.join("secrets/config/empty").is_dir());
+    let link = destination.join("secrets/config/link");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("../root.txt"));
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/root.txt")).unwrap(),
+        "root\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/root2.txt")).unwrap(),
+        "root2\n"
+    );
+    assert!(!destination.join("secrets/root.log").exists());
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/top.json")).unwrap(),
+        "top\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/deep/one/a.json")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("secrets/deep/two/b.json")).unwrap(),
+        "b\n"
+    );
+    assert!(!destination.join("secrets/deep/two/c.txt").exists());
+    assert!(!destination.join("missing").exists());
+
+    fs::write(source.join(".env.local"), "A=2\n").unwrap();
+    local::copy_local_files(&repo, &[".env*".to_string()], &destination).unwrap();
+    assert_eq!(
+        fs::read_to_string(destination.join(".env.local")).unwrap(),
+        "A=2\n"
+    );
+
+    let starstar_dest = root.at(&["starstar"]);
+    local::copy_local_files(&repo, &["secrets/config/**".to_string()], &starstar_dest).unwrap();
+    assert_eq!(
+        fs::read_to_string(starstar_dest.join("secrets/config/app.toml")).unwrap(),
+        "app=1\n"
+    );
+    assert!(starstar_dest.join("secrets/config/empty").is_dir());
+
+    let wildcard_dest = root.at(&["wildcard"]);
+    local::copy_local_files(&repo, &["*".to_string()], &wildcard_dest).unwrap();
+    assert!(!wildcard_dest.join(".git").exists());
+    assert!(wildcard_dest.join("src/a.txt").is_file());
+    assert!(wildcard_dest.join("secrets/config/app.toml").is_file());
+}
+
+#[test]
+fn copy_bounds_are_enforced() {
+    let root = TempRoot::new("copybounds");
+    let repo = init_repo(&root);
+    let destination = root.at(&["dest"]);
+    let many = repo.main_root.join("many");
+    fs::create_dir_all(&many).unwrap();
+    for index in 0..(local::COPY_MATCHES_MAX + 1) {
+        fs::write(many.join(format!("f-{index:04}.txt")), b"x").unwrap();
+    }
+    let error = local::copy_local_files(&repo, &["many/*.txt".to_string()], &destination)
+        .expect_err("match bound expected");
+    assert!(error.contains("matched more than"), "error was {error}");
+
+    let bulk = repo.main_root.join("bulk");
+    fs::create_dir_all(&bulk).unwrap();
+    for index in 0..=local::COPY_ENTRIES_MAX {
+        fs::write(bulk.join(format!("f-{index:04}.txt")), b"x").unwrap();
+    }
+    let error = local::copy_local_files(&repo, &["bulk".to_string()], &destination)
+        .expect_err("entry bound expected");
+    assert!(error.contains("bound"), "error was {error}");
+
+    let mut deep = repo.main_root.join("deep");
+    for _ in 0..65 {
+        deep = deep.join("d");
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("leaf.txt"), b"x").unwrap();
+    let error = local::copy_local_files(&repo, &["deep".to_string()], &destination)
+        .expect_err("depth bound expected");
+    assert!(error.contains("depth bound"), "error was {error}");
 }
 
 #[test]
