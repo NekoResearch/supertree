@@ -1,4 +1,4 @@
-# Stability status (0.10.0)
+# Stability status (0.11.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -36,6 +36,11 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   pattern, 65,536 expansion states, and 64 components deep. Property tests cover matching,
   recursion, freshness, safety, and bounds; CLI e2e covers directories and globs on macOS
   and Linux.
+- Bounded TUI (`supertree tui`): fixed 80-column/12-row paged clone view with selection
+  navigation, mount, refresh, confirmed clean-only removal, error messages in the status
+  line, scripted non-TTY input for tests, and TTY raw-mode stty settings restored by a
+  guard. Property tests cover state/render/input bounds; CLI e2e exercises mount, refresh,
+  confirmed removal, dirty-removal refusal, and cleanup on macOS and Linux.
 - Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
   the configured base commit moves; `service install/status/uninstall` manages per-repo
   LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
@@ -47,7 +52,8 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 
 - Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback uses
   per-file reflinks on btrfs/XFS but still walks files per entry and copies bytes on ext4.
-- No TUI, desktop app, or editor/agent harness hooks beyond the bundled agent skill.
+- No desktop app or editor/agent harness hooks beyond the bundled agent skill; the TUI is
+  terminal/line based and covers clone status, mount, refresh, and confirmed removal only.
 - Linux btrfs remains the recommended backend for large repos; the directory fallback
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
 - macOS 26 ASIF attach path is untested; classic sparseimages are used.
@@ -63,7 +69,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.10.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.11.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
 the known gaps above. Treat Windows, macOS 26 ASIF, directory-level unprivileged Linux CoW
-snapshots, and TUI/desktop integrations as future work.
+snapshots, and a desktop app as future work.

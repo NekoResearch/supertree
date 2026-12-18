@@ -13,4 +13,5 @@ pub mod repo;
 pub mod service;
 pub mod task;
 pub mod trash;
+pub mod tui;
 pub mod util;

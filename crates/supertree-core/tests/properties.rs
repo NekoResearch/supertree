@@ -23,6 +23,7 @@ use supertree_core::repo::{Repo, sanitize_name, validate_name};
 use supertree_core::service::{self, ServiceSpec};
 use supertree_core::task::Tasks;
 use supertree_core::trash;
+use supertree_core::tui::{self, TuiClone, TuiKey, TuiState};
 use supertree_core::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write};
 
 const WARM: &str = "mkdir -p node_modules && echo installed > node_modules/x.js";
@@ -1258,6 +1259,112 @@ fn copy_paths_copy_fresh_from_main_checkout() {
     assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
     assert_invariants(&repo, &backend);
     let _ = tasks;
+}
+
+#[test]
+fn tui_navigation_render_and_decode_property() {
+    let mut clones = Vec::new();
+    for index in 0..20u32 {
+        clones.push(TuiClone {
+            name: format!("alpha-{index:02}"),
+            branch: format!("branch-{index:02}"),
+            mounted: index % 2 == 0,
+            path: format!("/tmp/supertree/alpha-{index:02}/demo"),
+        });
+    }
+    let mut state = TuiState::new(clones.clone()).unwrap();
+    assert_eq!(state.selected(), 0);
+    let first = state.render();
+    assert!(first.contains("alpha-00"));
+    assert!(first.contains("alpha-11"));
+    assert!(!first.contains("alpha-12"));
+    assert!(first.lines().count() <= tui::TUI_ROWS_MAX + 4);
+    assert!(
+        first
+            .lines()
+            .all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH)
+    );
+    for _ in 0..50 {
+        assert_eq!(state.handle(TuiKey::Down), tui::TuiAction::None);
+    }
+    assert_eq!(state.selected(), 19);
+    let last = state.render();
+    assert!(last.contains("alpha-19"));
+    assert!(last.lines().any(|line| line.starts_with("> alpha-19")));
+    assert!(!last.contains("> alpha-11"));
+    assert_eq!(
+        state.handle(TuiKey::Mount),
+        tui::TuiAction::Mount("alpha-19".to_string())
+    );
+    assert_eq!(state.handle(TuiKey::Remove), tui::TuiAction::None);
+    assert!(state.message().contains("press y to confirm"));
+    assert_eq!(state.handle(TuiKey::Down), tui::TuiAction::None);
+    assert_eq!(state.selected(), 19);
+    assert!(state.message().contains("cancelled"));
+    assert_eq!(state.handle(TuiKey::Remove), tui::TuiAction::None);
+    assert_eq!(
+        state.handle(TuiKey::Confirm),
+        tui::TuiAction::Remove("alpha-19".to_string())
+    );
+    assert_eq!(state.handle(TuiKey::Confirm), tui::TuiAction::None);
+    assert!(state.message().contains("nothing to confirm"));
+    assert_eq!(state.handle(TuiKey::Refresh), tui::TuiAction::Refresh);
+    assert_eq!(state.handle(TuiKey::Up), tui::TuiAction::None);
+    assert_eq!(state.selected(), 18);
+
+    state
+        .replace_clones(vec![TuiClone {
+            name: "only".to_string(),
+            branch: "main".to_string(),
+            mounted: true,
+            path: "/tmp/supertree/only/demo".to_string(),
+        }])
+        .unwrap();
+    assert_eq!(state.selected(), 0);
+    let single = state.render();
+    assert!(single.contains("> only"));
+    assert!(single.contains("mounted"));
+    assert!(
+        single
+            .lines()
+            .all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH)
+    );
+
+    let mut empty = TuiState::new(Vec::new()).unwrap();
+    assert_eq!(empty.handle(TuiKey::Down), tui::TuiAction::None);
+    assert_eq!(empty.handle(TuiKey::Up), tui::TuiAction::None);
+    assert_eq!(empty.handle(TuiKey::Mount), tui::TuiAction::None);
+    assert_eq!(empty.handle(TuiKey::Remove), tui::TuiAction::None);
+    assert!(empty.message().contains("no clone selected"));
+    assert_eq!(empty.handle(TuiKey::Refresh), tui::TuiAction::Refresh);
+    assert!(empty.render().contains("(no clones)"));
+    assert_eq!(empty.handle(TuiKey::Quit), tui::TuiAction::Quit);
+    assert!(empty.quit());
+    assert_eq!(empty.handle(TuiKey::Mount), tui::TuiAction::Quit);
+
+    let too_many = vec![clones[0].clone(); tui::TUI_CLONES_MAX + 1];
+    assert!(TuiState::new(too_many.clone()).is_err());
+    assert!(state.replace_clones(too_many).is_err());
+    assert_eq!(
+        tui::decode_input(b"jkmrdyqnq\x03\x1b[A\x1b[Bx z\n").unwrap(),
+        vec![
+            TuiKey::Down,
+            TuiKey::Up,
+            TuiKey::Mount,
+            TuiKey::Refresh,
+            TuiKey::Remove,
+            TuiKey::Confirm,
+            TuiKey::Quit,
+            TuiKey::Cancel,
+            TuiKey::Quit,
+            TuiKey::Quit,
+            TuiKey::Up,
+            TuiKey::Down,
+            TuiKey::Cancel,
+            TuiKey::Cancel,
+        ]
+    );
+    assert!(tui::decode_input(&vec![b'j'; tui::TUI_INPUT_MAX_BYTES + 1]).is_err());
 }
 
 #[test]

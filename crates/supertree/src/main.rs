@@ -1,5 +1,6 @@
 mod platform;
 mod service;
+mod tui;
 
 use std::ffi::OsString;
 use std::fs;
@@ -65,7 +66,7 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.10.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.11.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
@@ -73,6 +74,7 @@ fn usage() -> String {
     out.push_str("  supertree new <branch> [--name <name>] [--base <ref>] [--existing]\n");
     out.push_str("  supertree fork <source> <branch> [--name <name>]\n");
     out.push_str("  supertree ls\n");
+    out.push_str("  supertree tui\n");
     out.push_str("  supertree du\n");
     out.push_str("  supertree maintain [--refresh]\n");
     out.push_str("  supertree service install [--interval <minutes>] [--no-refresh]\n");
@@ -134,6 +136,13 @@ fn dispatch(args: &[String]) -> Res<()> {
             let usage = clone::usage(&repo, backend.as_ref())?;
             clone::print_usage(&usage);
             Ok(())
+        }
+        "tui" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let backend = platform::backend();
+            let tasks = ProcessTasks;
+            tui::run(&repo, backend.as_ref(), &tasks)
         }
         "ls" | "list" => {
             reject_extra(rest)?;

@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.10)
+## Layered architecture (0.11)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -21,6 +21,7 @@ crates/supertree-core/      library, no platform storage calls
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
   local.rs                  configured local file/dir/glob copy from main checkout
+  tui.rs                    bounded terminal UI state machine and input decoding
   maintenance.rs            locked gc plus conditional golden refresh
   service.rs                LaunchAgent/systemd rendering and validation
   util.rs, lock.rs          atomic files, key-value records, flock
@@ -29,6 +30,7 @@ crates/supertree/           binary crate, platform selection and CLI
   platform/macos.rs         APFS disk image backend
   platform/linux.rs         btrfs image snapshot backend
   service.rs                user LaunchAgent / systemd unit installation
+  tui.rs                    terminal runner, stty raw mode, actions, scripted input
   main.rs                   argument parsing, ProcessTasks, command dispatch
 ```
 
@@ -117,6 +119,31 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.11
+
+- Bounded TUI (`supertree tui`). `supertree-core::tui` owns a deterministic state machine:
+  clone rows, selection, remove confirmation, action dispatch (`Mount`, `Refresh`,
+  `Remove`, `Quit`), input decoding for `j`/`k`/arrows, `m`, `r`, `d`+`y`, `n`, `q`, and
+  Ctrl-C, and fixed-width rendering. `TuiState::render` paginates at 12 rows, limits output
+  to 80 columns per line, truncates long cells with `~`, and bounds total lines.
+- The CLI runner loads clones via `clone::list`, prints a frame, applies actions through
+  the same core `clone::mount` and `trash::remove(..., force=false, delete_branch=false)`
+  methods as the CLI, and reloads rows after mount/remove/refresh. Action errors become
+  status-line messages instead of terminating the UI; dirty/unmounted clones cannot be
+  removed without the normal safety checks and there is no force or branch-delete shortcut.
+- On a TTY the runner saves `stty -g`, sets bounded raw-ish input (`-echo -icanon -isig min
+  1 time 0`), hides the cursor, redraws with ANSI clear/home, and restores settings plus
+  cursor visibility in a Drop guard. Non-TTY stdin reads at most 512 bytes, decodes the
+  same key script, prints plain frames without terminal escapes, and exits at EOF/`q`.
+- Limits: 256 clones max (otherwise error), 12 visible rows per page, 80 columns, 512 input
+  bytes, 10,000 action steps. `TUI_STEPS_MAX` bounds both scripted and raw loops; no new
+  dependencies.
+- Tests: deterministic core property test covers selection clamping/navigation, page
+  window rendering, line/width bounds, mount/remove/confirm/cancel actions, empty state,
+  clone-limit rejection, and key/arrow decoding; real CLI e2e pipes scripted keys to mount
+  a detached clone, refresh, remove a clean clone after confirmation, refuse a dirty clone
+  removal, and cleans up on macOS and Linux.
 
 ## Added in 0.10
 
@@ -353,7 +380,8 @@ not benchmarked yet, only verified functionally.
   `new`, failed warm init rollback, failed refresh preserving the old generation and
   clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
   refresh lock is held or storage is unmounted, background tasks never recreating state
-  after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, copy
+  after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, TUI
+  bounded navigation/confirmation/removal safety, copy
   path validation rejecting `a/./b` and `.git`, directory/glob copy bounds and safety,
   restore roundtrip preserving dirty state and
   recreating deleted branches, copy freshness from main, base/existing new modes, and fork
@@ -367,6 +395,7 @@ not benchmarked yet, only verified functionally.
 | Clone name | 64 bytes max, ASCII alphanumeric plus `.`, `_`, `-`, no leading `.` |
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes, depth 64 components; directory/glob expansion 4096 copied entries per run, 1024 matches per pattern, 65,536 expansion entries/states |
+| TUI | 256 clones max, 12 rows per page, 80 columns per line, 512 input bytes, 10,000 action steps |
 | Checkpoints | 64 max per clone, label 256 bytes max |
 | Maintenance interval | 5 to 10080 minutes, default 60 |
 | Service identifiers | 16 hex-char repo key; one maintain lock per repo |

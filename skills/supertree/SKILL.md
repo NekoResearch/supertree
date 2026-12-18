@@ -60,6 +60,7 @@ supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
+supertree tui
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -98,6 +99,10 @@ supertree deinit
 - `fork <source> <branch>`: create a clone and new branch from another mounted clone's
   live state, including its commits, index, ignored files, and uncommitted changes.
 - `ls`: table of clones with name, branch, mounted/detached state, and path.
+- `tui`: bounded terminal interface for clone status and actions. `j`/`k` or arrows move,
+  `m` mounts the selected clone, `r` refreshes, `d` then `y` removes the selected clean
+  clone to trash, and `q`/Ctrl-C quits. Non-TTY stdin accepts the same keys as a script.
+  Removal refuses dirty/unmounted clones and never forces or deletes branches.
 - `du`: per-clone storage usage and total (allocated image bytes on macOS, apparent
   worktree bytes on Linux).
 - `rm <name>`: removes a clean clone into retained trash. Refuses if the clone is
@@ -216,7 +221,9 @@ supertree deinit
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
   on the same branch.
-- No TUI, desktop app, or agent harness setup beyond this skill.
+- The TUI covers clone status, mount, refresh, and confirmed clean removal only (bounded
+  to 256 clones, 80 columns, 512 input bytes); no desktop app or extra agent harness setup
+  beyond this skill.
 - A crash during `new`/`fork` leaves partial state that `supertree gc` cleans, including
   unchanged un-checked-out orphan branches recorded by 0.9+ creates; older unmarked
   orphan branches require manual cleanup.

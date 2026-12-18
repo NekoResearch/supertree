@@ -171,6 +171,25 @@ fn supertree_ok_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> St
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+fn supertree_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new(bin())
+        .current_dir(cwd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn supertree {args:?}: {e}"));
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin.write_all(input).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
 fn make_repo(sandbox: &Sandbox) -> PathBuf {
     let repo = sandbox.root.join("demo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -849,6 +868,80 @@ fn checkpoint_and_rewind_cli() {
 
     let removed = supertree(&repo, &["rm", "b1", "--force", "--delete-branch"]);
     assert!(removed.status.success());
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
+fn tui_scripted_mount_refresh_remove_cli() {
+    let sandbox = Sandbox::new("tui");
+    let repo = make_repo(&sandbox);
+    let clone_root = sandbox.root.join("demo.supertree");
+    let init = supertree(
+        &repo,
+        &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let alpha = PathBuf::from(supertree_ok(&repo, &["new", "alpha"]));
+    let beta = PathBuf::from(supertree_ok(&repo, &["new", "beta"]));
+    assert!(detach_clone_for_test(
+        &clone_root,
+        &clone_root.join("alpha")
+    ));
+    assert!(supertree_ok(&repo, &["ls"]).contains("detached"));
+
+    let mounted = supertree_with_input(&repo, &["tui"], b"mrq");
+    assert!(
+        mounted.status.success(),
+        "tui mount failed: {}",
+        String::from_utf8_lossy(&mounted.stderr)
+    );
+    let mounted_text = String::from_utf8_lossy(&mounted.stdout);
+    assert!(mounted_text.contains("supertree tui: 2 clone(s)"));
+    assert!(mounted_text.contains("mounted `alpha`"));
+    assert!(mounted_text.contains("refreshed: 2 clone(s)"));
+    let list = supertree_ok(&repo, &["ls"]);
+    assert!(
+        list.lines()
+            .any(|line| line.starts_with("alpha") && line.contains("mounted")),
+        "list was {list:?}"
+    );
+
+    let removed = supertree_with_input(&repo, &["tui"], b"jdyq");
+    assert!(
+        removed.status.success(),
+        "tui remove failed: {}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    let removed_text = String::from_utf8_lossy(&removed.stdout);
+    assert!(removed_text.contains("remove `beta`? press y to confirm"));
+    assert!(removed_text.contains("removed `beta` to trash"));
+    assert!(!beta.exists());
+    assert!(!supertree_ok(&repo, &["ls"]).contains("beta"));
+    assert!(supertree_ok(&repo, &["trash"]).contains("beta"));
+
+    fs::write(alpha.join("src/a.txt"), "dirty\n").unwrap();
+    let refused = supertree_with_input(&repo, &["tui"], b"dyq");
+    assert!(
+        refused.status.success(),
+        "tui dirty remove failed: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let refused_text = String::from_utf8_lossy(&refused.stdout);
+    assert!(refused_text.contains("remove failed:"));
+    assert!(refused_text.contains("uncommitted changes"));
+    assert!(alpha.join("src/a.txt").is_file());
+    fs::write(alpha.join("src/a.txt"), "v1\n").unwrap();
+
+    assert!(
+        supertree(&repo, &["rm", "alpha", "--force", "--delete-branch"])
+            .status
+            .success()
+    );
     assert!(supertree(&repo, &["trash", "empty"]).status.success());
     assert!(supertree(&repo, &["deinit"]).status.success());
 }

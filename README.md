@@ -57,6 +57,7 @@ supertree init [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--
 supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
+supertree tui
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -103,6 +104,12 @@ supertree deinit
   storage, preserving its commits, staged index, ignored files, and uncommitted changes.
   The source clone must be mounted. `--name` overrides the clone directory name.
 - `ls` lists clones with branch, mount state, and worktree path.
+- `tui` opens a bounded terminal interface over the clone list: `j`/`k` or arrow keys
+  move, `m` mounts the selected clone, `r` refreshes, `d` then `y` removes the selected
+  clean clone to trash, and `q` or Ctrl-C quits. Raw single-key input is used on a TTY;
+  piped stdin runs the same keys as a script and prints frames without clearing the
+  screen. Failures such as dirty-clone removal stay in the status line; there is no force
+  removal from the TUI.
 - `du` reports storage bytes per clone and a total. On macOS it uses the clone image's
   allocated blocks; on Linux it reports the apparent size of the clone worktree. Trash and
   golden/pool storage are not included.
@@ -268,7 +275,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.10
+## Limitations in 0.11
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -289,7 +296,9 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind
   refuses if the clone switched to a different branch since the checkpoint.
-- No TUI, desktop app, or agent harness setup beyond the bundled skill.
+- No desktop app or agent harness setup beyond the bundled skill. The TUI is line/terminal
+  based and bounded to 256 clones, 12 rows per page, 80 columns, 512 input bytes, and
+  10,000 actions.
 - `gc` cleans stale interrupted creates, including recorded orphan branches only when
   unchanged and not checked out. Pre-0.9 leftover branches without a creating marker are
   left untouched because they cannot be distinguished safely from user branches.
