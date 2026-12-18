@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "supertree"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "supertree-core",
 ]
 
 [[package]]
 name = "supertree-core"
-version = "0.12.0"
+version = "0.13.0"

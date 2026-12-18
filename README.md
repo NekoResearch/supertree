@@ -64,6 +64,10 @@ supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree tui
+supertree hook context
+supertree hooks install [--target claude] [--scope project|user]
+supertree hooks status [--target claude] [--scope project|user]
+supertree hooks uninstall [--target claude] [--scope project|user]
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -149,6 +153,16 @@ supertree deinit
   whose definition changed). Steps without `--watch` always rerun. `--full` builds a
   fresh golden storage and reruns every warm step. The swap is atomic, old storage is
   removed, and stale pool slots are replaced. Existing clones are untouched.
+- `hook context` prints a compact, bounded repository/clone/rules summary when run inside
+  an initialized supertree repo or clone, and exits silently with no output outside or
+  before init. It is intended for agent or editor session-start hooks.
+- `hooks install|status|uninstall [--target claude] [--scope project|user]` manages a
+  Claude Code `SessionStart` hook that runs `supertree hook context`. Project scope writes
+  `.claude/hooks/supertree-context.sh` and `.claude/settings.local.json`; user scope writes
+  `~/.claude/hooks/supertree-context.sh` and `~/.claude/settings.json`. Install refuses to
+  overwrite existing differing scripts/settings, reports `already installed` idempotently,
+  and uninstall refuses to remove modified files. The context output is bounded to 2048
+  bytes, 32 clone entries, and 180 characters per line.
 - `maintain [--refresh]` runs `gc` under a nonblocking maintenance lock (skipping if another
   maintenance run is active), then with `--refresh` checks whether the configured base
   moved and runs `refresh` only when it did.
@@ -239,6 +253,13 @@ mkdir -p ~/.config/opencode/skills && cp -R skills/supertree ~/.config/opencode/
 
 Project-scoped installs go in `.claude/skills/supertree` or `.opencode/skills/supertree`.
 
+For Claude Code, `supertree hooks install --target claude [--scope project|user]` also
+installs a managed `SessionStart` hook script that runs `supertree hook context`, giving
+each new/resumed/cleared/compacted/forked session bounded clone and safety context. It
+never merges into an existing differing settings file; remove or reconcile the file first,
+then re-run install. `hooks status` and `hooks uninstall` inspect/remove only unmodified
+managed files. OpenCode currently uses the skill without a hook installer.
+
 ## Incremental refresh and fallback
 
 `refresh` derives from the previous golden storage (macOS clonefile image, Linux btrfs
@@ -281,7 +302,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.12
+## Limitations in 0.13
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -305,9 +326,10 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind
   refuses if the clone switched to a different branch since the checkpoint.
-- No desktop app or agent harness setup beyond the bundled skill. The TUI is line/terminal
-  based and bounded to 256 clones, 12 rows per page, 80 columns, 512 input bytes, and
-  10,000 actions.
+- No desktop app. Agent hook setup supports Claude Code `SessionStart` hooks; other editors
+  and OpenCode use the bundled skill or the `supertree hook context` command manually. The
+  TUI is line/terminal based and bounded to 256 clones, 12 rows per page, 80 columns, 512
+  input bytes, and 10,000 actions.
 - `gc` cleans stale interrupted creates, including recorded orphan branches only when
   unchanged and not checked out. Pre-0.9 leftover branches without a creating marker are
   left untouched because they cannot be distinguished safely from user branches.

@@ -1,3 +1,4 @@
+mod hooks;
 mod platform;
 mod service;
 mod tui;
@@ -66,7 +67,7 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.12.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.13.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
@@ -76,6 +77,10 @@ fn usage() -> String {
     out.push_str("  supertree ls\n");
     out.push_str("  supertree tui\n");
     out.push_str("  supertree du\n");
+    out.push_str("  supertree hook context\n");
+    out.push_str("  supertree hooks install [--target claude] [--scope project|user]\n");
+    out.push_str("  supertree hooks status [--target claude] [--scope project|user]\n");
+    out.push_str("  supertree hooks uninstall [--target claude] [--scope project|user]\n");
     out.push_str("  supertree maintain [--refresh]\n");
     out.push_str("  supertree service install [--interval <minutes>] [--no-refresh]\n");
     out.push_str("  supertree service uninstall\n");
@@ -127,6 +132,28 @@ fn dispatch(args: &[String]) -> Res<()> {
         "refresh" => cmd_refresh(rest),
         "new" => cmd_new(rest),
         "fork" => cmd_fork(rest),
+        "hook" => {
+            if rest.len() != 1 || rest[0] != "context" {
+                return fail("usage: supertree hook context");
+            }
+            hooks::context()
+        }
+        "hooks" => {
+            let Some(action) = rest.first().map(String::as_str) else {
+                return fail(
+                    "usage: supertree hooks <install|status|uninstall> [--target claude] [--scope project|user]",
+                );
+            };
+            let action_args = &rest[1..];
+            match action {
+                "install" => hooks::install(action_args),
+                "status" => hooks::status(action_args),
+                "uninstall" => hooks::uninstall(action_args),
+                other => fail(format!(
+                    "unknown hooks action `{other}`; usage: supertree hooks <install|status|uninstall>"
+                )),
+            }
+        }
         "maintain" => cmd_maintain(rest),
         "service" => cmd_service(rest),
         "du" => {

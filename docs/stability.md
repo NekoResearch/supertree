@@ -1,4 +1,4 @@
-# Stability status (0.12.0)
+# Stability status (0.13.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -46,6 +46,13 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   line, scripted non-TTY input for tests, and TTY raw-mode stty settings restored by a
   guard. Property tests cover state/render/input bounds; CLI e2e exercises mount, refresh,
   confirmed removal, dirty-removal refusal, and cleanup on macOS and Linux.
+- Agent hook setup: `supertree hook context` bounded deterministic context (2048 bytes,
+  32 clones, 180 chars/line) silent outside repos/pre-init; `supertree hooks
+  install/status/uninstall --target claude --scope project|user` writes/quotes a managed
+  shell hook and Claude SessionStart JSON, is idempotent, refuses overwriting differing
+  existing files, refuses removing modified files, and rolls back script creation on
+  settings write failure. Property tests cover bounds/escaping/error cases; CLI e2e covers
+  project/user install, script execution, refusal paths, and cleanup on macOS and Linux.
 - Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
   the configured base commit moves; `service install/status/uninstall` manages per-repo
   LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
@@ -57,8 +64,11 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 
 - Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback uses
   per-file reflinks on btrfs/XFS but still walks files per entry and copies bytes on ext4.
-- No desktop app or editor/agent harness hooks beyond the bundled agent skill; the TUI is
-  terminal/line based and covers clone status, mount, refresh, and confirmed removal only.
+- No desktop app. Hook setup supports Claude Code `SessionStart` hooks; other agents/editors
+  can call `supertree hook context` from their own hook config or use the bundled skill.
+  Existing differing Claude settings are not merged automatically (install refuses).
+  The TUI is terminal/line based and covers clone status, mount, refresh, and confirmed
+  removal only.
 - Linux btrfs remains the recommended backend for large repos; the directory fallback
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
 - macOS 26 ASIF live creation/attach could not be run on the macOS 15.4.1 verification
@@ -76,7 +86,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.12.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.13.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
-the known gaps above. Treat Windows, directory-level unprivileged Linux CoW snapshots, and
-a desktop app as future work.
+the known gaps above. Treat Windows, directory-level unprivileged Linux CoW snapshots,
+additional agent/editor hook targets, and a desktop app as future work.

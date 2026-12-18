@@ -873,6 +873,152 @@ fn checkpoint_and_rewind_cli() {
 }
 
 #[test]
+fn hooks_setup_and_context_cli() {
+    let sandbox = Sandbox::new("hooks");
+    let repo = make_repo(&sandbox);
+    let before = supertree(&repo, &["hook", "context"]);
+    assert!(
+        before.status.success(),
+        "hook context failed: {}",
+        String::from_utf8_lossy(&before.stderr)
+    );
+    assert!(before.stdout.is_empty());
+    let init = supertree(
+        &repo,
+        &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let alpha = PathBuf::from(supertree_ok(&repo, &["new", "alpha"]));
+    let context = supertree_ok(&repo, &["hook", "context"]);
+    assert!(context.contains("repo `demo`, golden generation 1"));
+    assert!(context.contains("current checkout: main checkout"));
+    assert!(context.contains("clones: 1"));
+    assert!(context.contains("- alpha [branch alpha] mounted:"));
+    assert!(context.contains("rules:"));
+    assert!(context.contains("supertree new"));
+    assert!(context.contains("supertree checkpoint"));
+    assert!(context.contains("supertree rewind"));
+    let clone_context = supertree_ok(&alpha, &["hook", "context"]);
+    assert!(clone_context.contains("current checkout: clone `alpha` (branch `alpha`)"));
+    let outside = supertree(&sandbox.root, &["hook", "context"]);
+    assert!(
+        outside.status.success(),
+        "hook context outside failed: {}",
+        String::from_utf8_lossy(&outside.stderr)
+    );
+    assert!(outside.stdout.is_empty());
+
+    let installed = supertree_ok(&repo, &["hooks", "install", "--target", "claude"]);
+    assert!(installed.contains("hook target claude (project): installed"));
+    let script = repo.join(".claude/hooks/supertree-context.sh");
+    let settings = repo.join(".claude/settings.local.json");
+    assert!(script.is_file());
+    assert!(settings.is_file());
+    assert_ne!(
+        fs::metadata(&script).unwrap().permissions().mode() & 0o111,
+        0
+    );
+    let script_text = fs::read_to_string(&script).unwrap();
+    assert!(script_text.contains("# supertree session hook v1"));
+    assert!(script_text.contains("hook context"));
+    let settings_text = fs::read_to_string(&settings).unwrap();
+    assert_eq!(
+        settings_text,
+        supertree_core::hooks::render_claude_settings(&script).unwrap()
+    );
+    let status = supertree_ok(&repo, &["hooks", "status", "--target", "claude"]);
+    assert!(status.contains("hook target claude (project): installed"));
+    let hook = Command::new(&script)
+        .current_dir(&repo)
+        .output()
+        .expect("run hook script");
+    assert!(
+        hook.status.success(),
+        "hook script failed: {}",
+        String::from_utf8_lossy(&hook.stderr)
+    );
+    let hook_text = String::from_utf8_lossy(&hook.stdout);
+    assert!(hook_text.contains("repo `demo`"));
+    assert!(hook_text.contains("current checkout: main checkout"));
+    let hook_clone = Command::new(&script)
+        .current_dir(&alpha)
+        .output()
+        .expect("run hook script in clone");
+    assert!(hook_clone.status.success());
+    assert!(String::from_utf8_lossy(&hook_clone.stdout).contains("clone `alpha`"));
+
+    let again = supertree_ok(&repo, &["hooks", "install", "--target", "claude"]);
+    assert!(again.contains("already installed"));
+    fs::write(&settings, "{}\n").unwrap();
+    let refused = supertree(&repo, &["hooks", "install", "--target", "claude"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("refusing to overwrite existing Claude settings")
+    );
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{}\n");
+    let uninstall_refused = supertree(&repo, &["hooks", "uninstall"]);
+    assert!(!uninstall_refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&uninstall_refused.stderr)
+            .contains("refusing to remove modified Claude settings")
+    );
+    assert!(script.is_file());
+    assert!(settings.is_file());
+    fs::write(&settings, &settings_text).unwrap();
+    let uninstalled = supertree_ok(&repo, &["hooks", "uninstall"]);
+    assert!(uninstalled.contains("hook target claude (project): removed"));
+    assert!(!script.exists());
+    assert!(!settings.exists());
+    assert!(supertree_ok(&repo, &["hooks", "status"]).contains("not installed"));
+
+    let home = sandbox.root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let envs = [("HOME", home.to_str().unwrap())];
+    let user_install = supertree_ok_with_env(
+        &repo,
+        &["hooks", "install", "--scope", "user", "--target", "claude"],
+        &envs,
+    );
+    assert!(user_install.contains("hook target claude (user): installed"));
+    let user_script = home.join(".claude/hooks/supertree-context.sh");
+    let user_settings = home.join(".claude/settings.json");
+    assert!(user_script.is_file());
+    assert!(user_settings.is_file());
+    let user_hook = Command::new(&user_script)
+        .current_dir(&repo)
+        .output()
+        .expect("run user hook script");
+    assert!(user_hook.status.success());
+    assert!(String::from_utf8_lossy(&user_hook.stdout).contains("repo `demo`"));
+    let user_uninstall = supertree_ok_with_env(
+        &repo,
+        &["hooks", "uninstall", "--scope=user", "--target=claude"],
+        &envs,
+    );
+    assert!(user_uninstall.contains("hook target claude (user): removed"));
+    assert!(!user_script.exists());
+    assert!(!user_settings.exists());
+    assert!(
+        !supertree(&repo, &["hooks", "install", "--target", "other"])
+            .status
+            .success()
+    );
+
+    assert!(
+        supertree(&repo, &["rm", "alpha", "--force", "--delete-branch"])
+            .status
+            .success()
+    );
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
 fn tui_scripted_mount_refresh_remove_cli() {
     let sandbox = Sandbox::new("tui");
     let repo = make_repo(&sandbox);

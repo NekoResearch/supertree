@@ -4,6 +4,7 @@ pub mod clone;
 pub mod gc;
 pub mod git;
 pub mod golden;
+pub mod hooks;
 pub mod local;
 pub mod lock;
 pub mod macos_image;

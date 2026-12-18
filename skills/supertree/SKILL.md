@@ -61,6 +61,10 @@ supertree new <branch> [--name <name>] [--base <ref>] [--existing]
 supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree tui
+supertree hook context
+supertree hooks install [--target claude] [--scope project|user]
+supertree hooks status [--target claude] [--scope project|user]
+supertree hooks uninstall [--target claude] [--scope project|user]
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -99,6 +103,12 @@ supertree deinit
 - `fork <source> <branch>`: create a clone and new branch from another mounted clone's
   live state, including its commits, index, ignored files, and uncommitted changes.
 - `ls`: table of clones with name, branch, mounted/detached state, and path.
+- `hook context`: prints a bounded summary (repo, golden generation, current checkout,
+  clone list, supertree rules) for agent/editor session-start hooks and exits silently
+  outside initialized repos. `hooks install|status|uninstall [--target claude]
+  [--scope project|user]` manages a Claude Code `SessionStart` hook script + settings JSON
+  under `.claude/` (project) or `~/.claude/` (user); install refuses to overwrite
+  differing existing files and uninstall refuses modified files.
 - `tui`: bounded terminal interface for clone status and actions. `j`/`k` or arrows move,
   `m` mounts the selected clone, `r` refreshes, `d` then `y` removes the selected clean
   clone to trash, and `q`/Ctrl-C quits. Non-TTY stdin accepts the same keys as a script.
@@ -225,8 +235,8 @@ supertree deinit
 - Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
   on the same branch.
 - The TUI covers clone status, mount, refresh, and confirmed clean removal only (bounded
-  to 256 clones, 80 columns, 512 input bytes); no desktop app or extra agent harness setup
-  beyond this skill.
+  to 256 clones, 80 columns, 512 input bytes). Hook setup is Claude Code only; other
+  agents/editors can call `supertree hook context` or use this skill. No desktop app.
 - A crash during `new`/`fork` leaves partial state that `supertree gc` cleans, including
   unchanged un-checked-out orphan branches recorded by 0.9+ creates; older unmarked
   orphan branches require manual cleanup.

@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.12)
+## Layered architecture (0.13)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -17,6 +17,7 @@ crates/supertree-core/      library, no platform storage calls
   backend.rs                Backend trait for storage and mount operations
   task.rs                   Tasks trait for background refill and reap spawning
   golden.rs                 golden build, refresh, deinit
+  hooks.rs                  bounded agent context and Claude hook script/settings rendering
   pool.rs                   warm pool slots, refill, claim protocol
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
@@ -30,6 +31,7 @@ crates/supertree-core/      library, no platform storage calls
 crates/supertree/           binary crate, platform selection and CLI
   platform/macos.rs         APFS disk image backend
   platform/linux.rs         btrfs image snapshot backend
+  hooks.rs                  Claude Code hook install/status/uninstall and context command
   service.rs                user LaunchAgent / systemd unit installation
   tui.rs                    terminal runner, stty raw mode, actions, scripted input
   main.rs                   argument parsing, ProcessTasks, command dispatch
@@ -121,6 +123,37 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.13
+
+- Agent hook context and Claude Code setup. `supertree hook context` discovers the repo
+  from cwd, exits successfully and silently outside repos or before init, and otherwise
+  renders a deterministic summary with repo name, golden generation, current checkout
+  (main checkout or matching clone name/branch), concise supertree safety rules, and clone
+  rows. The renderer greedily includes clone lines under a 2048-byte budget with 32 clone
+  cap, 180-char line cap, and an omitted-count line, so output remains bounded for long
+  paths. It does not mutate repo state or mount volumes.
+- `supertree hooks install|status|uninstall --target claude --scope project|user`
+  writes/validates a managed POSIX shell hook script (`#!/bin/sh`, marker
+  `# supertree session hook v1`, `exec '<quoted supertree binary>' hook context`) and a
+  Claude `SessionStart` settings JSON using exec-form `command: "/bin/sh"` plus verbatim
+  `args: [script]`, avoiding shell quoting issues for paths with spaces. Project scope uses
+  `.claude/hooks/supertree-context.sh` + `.claude/settings.local.json`; user scope uses
+  `~/.claude/hooks/supertree-context.sh` + `~/.claude/settings.json`.
+- Safety/bounds: install is idempotent when both files already match, refuses to overwrite
+  any differing existing script or settings file, and rolls back a newly created script
+  if settings write fails. Status reports installed/partial/modified/not installed.
+  Uninstall refuses to remove modified files and removes only exact managed content.
+  Shell quoting handles single quotes; JSON escaping handles quotes, backslashes, and
+  control chars. Paths are UTF-8, newline-free, and at most 4096 bytes; scripts/settings
+  capped at 8192 bytes.
+- Tests: deterministic core property test covers context determinism/byte/line/clone bounds
+  with long Unicode paths and omitted markers, exact clone/current/rules rendering, shell
+  script quoting/marker/error cases, and JSON settings escaping/error cases. Real CLI e2e
+  covers silent pre-init/outside context, initialized repo and clone context, project
+  install/status/idempotence/script execution/refusal of modified settings and
+  uninstall/uninstall refusal/cleanup, user-scope install/execute/uninstall with temp
+  HOME, and invalid target refusal on macOS and Linux.
 
 ## Added in 0.12
 
@@ -412,8 +445,8 @@ not benchmarked yet, only verified functionally.
   clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
   refresh lock is held or storage is unmounted, background tasks never recreating state
   after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, TUI
-  bounded navigation/confirmation/removal safety, macOS ASIF probe/selection/fallback and
-  command vectors, copy
+  bounded navigation/confirmation/removal safety, agent hook context bounds/shell/JSON
+  rendering, macOS ASIF probe/selection/fallback and command vectors, copy
   path validation rejecting `a/./b` and `.git`, directory/glob copy bounds and safety,
   restore roundtrip preserving dirty state and
   recreating deleted branches, copy freshness from main, base/existing new modes, and fork
@@ -428,6 +461,7 @@ not benchmarked yet, only verified functionally.
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes, depth 64 components; directory/glob expansion 4096 copied entries per run, 1024 matches per pattern, 65,536 expansion entries/states |
 | TUI | 256 clones max, 12 rows per page, 80 columns per line, 512 input bytes, 10,000 action steps |
+| Agent hooks | Context 2048 bytes, 32 clone lines, 180 chars/line; hook paths 4096 bytes, script/settings 8192 bytes each |
 | Checkpoints | 64 max per clone, label 256 bytes max |
 | Maintenance interval | 5 to 10080 minutes, default 60 |
 | Service identifiers | 16 hex-char repo key; one maintain lock per repo |
@@ -473,4 +507,4 @@ not benchmarked yet, only verified functionally.
 
 - Directory-level CoW snapshots on unprivileged Linux (no mounted btrfs image).
 - Live validation of macOS 26 ASIF creation/attach on a macOS 26+ host.
-- TUI, desktop app, and agent hooks beyond the bundled skill.
+- Desktop app and hook installers for agents/editors beyond Claude Code.

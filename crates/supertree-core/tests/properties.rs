@@ -11,6 +11,7 @@ use supertree_core::gc;
 use supertree_core::git;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
+use supertree_core::hooks::{self, HookClone};
 use supertree_core::local;
 use supertree_core::lock::FileLock;
 use supertree_core::macos_image::{self, MacosImageFormat};
@@ -1260,6 +1261,93 @@ fn copy_paths_copy_fresh_from_main_checkout() {
     assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
     assert_invariants(&repo, &backend);
     let _ = tasks;
+}
+
+#[test]
+fn hook_context_and_rendering_bounds_property() {
+    let mut rng = Rng(0x40c0_ffee_2026_0013);
+    for iteration in 0..50u32 {
+        let count = rng.below(80) as usize;
+        let mut clones = Vec::new();
+        for index in 0..count {
+            let suffix = "é".repeat((rng.below(220) + 1) as usize);
+            clones.push(HookClone {
+                name: format!("clone-{index:02}"),
+                branch: format!("branch/{index:02}"),
+                mounted: rng.below(2) == 0,
+                path: format!("/tmp/supertree/{iteration}/{index}/{suffix}"),
+            });
+        }
+        let current = if count == 0 {
+            "main checkout".to_string()
+        } else {
+            "clone `clone-00` (branch `branch/00`)".to_string()
+        };
+        let text = hooks::render_context("demo", iteration + 1, &current, &clones);
+        assert_eq!(
+            text,
+            hooks::render_context("demo", iteration + 1, &current, &clones)
+        );
+        assert!(text.len() <= hooks::HOOK_CONTEXT_MAX_BYTES);
+        assert!(text.contains(&format!("golden generation {}", iteration + 1)));
+        assert!(text.contains("rules:"));
+        assert!(text.lines().count() <= hooks::HOOK_CONTEXT_CLONES_MAX + 7);
+        assert!(
+            text.lines()
+                .all(|line| line.chars().count() <= hooks::HOOK_LINE_MAX_CHARS)
+        );
+        if count > hooks::HOOK_CONTEXT_CLONES_MAX {
+            assert!(text.contains("more clone(s) omitted"));
+        }
+    }
+    let small = vec![
+        HookClone {
+            name: "alpha".to_string(),
+            branch: "feature/a".to_string(),
+            mounted: true,
+            path: "/tmp/repo/alpha".to_string(),
+        },
+        HookClone {
+            name: "beta".to_string(),
+            branch: "feature/b".to_string(),
+            mounted: false,
+            path: "/tmp/repo/beta".to_string(),
+        },
+    ];
+    let text = hooks::render_context("demo", 3, "main checkout", &small);
+    assert!(text.contains("repo `demo`, golden generation 3"));
+    assert!(text.contains("current checkout: main checkout"));
+    assert!(text.contains("- alpha [branch feature/a] mounted: /tmp/repo/alpha"));
+    assert!(text.contains("- beta [branch feature/b] detached: /tmp/repo/beta"));
+    assert!(text.contains("supertree new"));
+    assert!(text.contains("git worktree remove"));
+    assert!(text.contains("supertree rm"));
+    assert!(text.contains("supertree checkpoint"));
+    assert!(text.contains("supertree rewind"));
+    assert!(!text.contains("omitted"));
+
+    let binary = Path::new("/tmp/supertree 'bin' dir/supertree");
+    let script = hooks::render_claude_hook_script(binary).unwrap();
+    assert!(script.starts_with("#!/bin/sh\n"));
+    assert!(script.contains(hooks::HOOK_SCRIPT_MARKER));
+    assert!(script.contains(" hook context\n"));
+    assert!(script.contains("supertree '\\''bin'\\'' dir"));
+    assert!(script.len() <= hooks::HOOK_SCRIPT_MAX_BYTES);
+    assert!(hooks::render_claude_hook_script(Path::new("/tmp/bad\npath")).is_err());
+    assert!(
+        hooks::render_claude_hook_script(&PathBuf::from(format!("/tmp/{}", "x".repeat(4096))))
+            .is_err()
+    );
+    let script_path = Path::new("/tmp/repo \"q\" \\ hooks/context.sh");
+    let settings = hooks::render_claude_settings(script_path).unwrap();
+    assert!(settings.contains("\"SessionStart\""));
+    assert!(settings.contains("startup|resume|clear|compact|fork"));
+    assert!(settings.contains("\"command\": \"/bin/sh\""));
+    assert!(settings.contains("\"args\""));
+    assert!(settings.contains("\\\"q\\\""));
+    assert!(settings.contains("\\\\ hooks"));
+    assert!(settings.len() <= hooks::HOOK_SETTINGS_MAX_BYTES);
+    assert!(hooks::render_claude_settings(Path::new("/tmp/bad\nsettings")).is_err());
 }
 
 #[test]
