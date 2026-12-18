@@ -1,4 +1,5 @@
 mod platform;
+mod service;
 
 use std::ffi::OsString;
 use std::fs;
@@ -11,6 +12,7 @@ use supertree_core::clone;
 use supertree_core::gc;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
+use supertree_core::maintenance;
 use supertree_core::model::WarmStep;
 use supertree_core::pool;
 use supertree_core::repo::Repo;
@@ -63,7 +65,7 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.7.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.8.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
@@ -72,6 +74,10 @@ fn usage() -> String {
     out.push_str("  supertree fork <source> <branch> [--name <name>]\n");
     out.push_str("  supertree ls\n");
     out.push_str("  supertree du\n");
+    out.push_str("  supertree maintain [--refresh]\n");
+    out.push_str("  supertree service install [--interval <minutes>] [--no-refresh]\n");
+    out.push_str("  supertree service uninstall\n");
+    out.push_str("  supertree service status\n");
     out.push_str("  supertree rm <name> [--force] [--delete-branch]\n");
     out.push_str("  supertree trash [empty]\n");
     out.push_str("  supertree restore <name|id>\n");
@@ -83,7 +89,6 @@ fn usage() -> String {
     out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                    [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
     out.push_str("                    [--trash-keep-days <n>] [--full]\n");
-    out.push_str("  supertree du\n");
     out.push_str("  supertree gc\n");
     out.push_str("  supertree deinit\n");
     out.push_str("  supertree help | version\n");
@@ -120,6 +125,8 @@ fn dispatch(args: &[String]) -> Res<()> {
         "refresh" => cmd_refresh(rest),
         "new" => cmd_new(rest),
         "fork" => cmd_fork(rest),
+        "maintain" => cmd_maintain(rest),
+        "service" => cmd_service(rest),
         "du" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
@@ -395,6 +402,113 @@ fn cmd_checkpoint_drop(args: &[String]) -> Res<()> {
     let repo = Repo::discover()?;
     let backend = platform::backend();
     checkpoints::drop_checkpoint(&repo, backend.as_ref(), &args[0], &args[1])
+}
+
+fn cmd_maintain(args: &[String]) -> Res<()> {
+    let mut refresh = false;
+    for arg in args {
+        match arg.as_str() {
+            "--refresh" => refresh = true,
+            _ => {
+                return fail(format!(
+                    "unknown option `{arg}`; usage: supertree maintain [--refresh]"
+                ));
+            }
+        }
+    }
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    let report = maintenance::run(&repo, backend.as_ref(), refresh)?;
+    if report.skipped_lock {
+        println!("supertree: maintenance already running");
+        return Ok(());
+    }
+    println!(
+        "supertree: gc checked {} trash entries (purged {}), cleaned {} stale clones and {} stale pool slots",
+        report.gc.trash_checked,
+        report.gc.trash_purged,
+        report.gc.stale_clones,
+        report.gc.stale_pool_slots
+    );
+    if let Some(meta) = report.refreshed {
+        println!(
+            "supertree: refreshed golden gen {} at {}",
+            meta.generation,
+            supertree_core::util::short(&meta.commit)
+        );
+    } else if refresh && report.up_to_date {
+        println!("supertree: golden up to date");
+    }
+    Ok(())
+}
+
+fn cmd_service(args: &[String]) -> Res<()> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return fail("usage: supertree service <install|uninstall|status>");
+    };
+    let rest = &args[1..];
+    match action {
+        "install" => {
+            let mut interval = 60u32;
+            let mut refresh = true;
+            let mut index = 0;
+            while index < rest.len() {
+                let arg = &rest[index];
+                let flag = arg.split('=').next().unwrap_or(arg);
+                match flag {
+                    "--interval" => {
+                        let raw = take_value(rest, &mut index, flag)?;
+                        interval = raw
+                            .parse()
+                            .map_err(|_| format!("--interval must be a number: {raw}"))?;
+                    }
+                    "--no-refresh" => refresh = false,
+                    _ => return fail(format!("unknown option `{arg}`")),
+                }
+                index += 1;
+            }
+            supertree_core::service::validate_interval(interval)?;
+            let repo = Repo::discover()?;
+            if !repo.config_path().is_file() {
+                return fail("repository is not initialized; run `supertree init` first");
+            }
+            let exe = std::env::current_exe().map_err(|e| format!("current executable: {e}"))?;
+            let paths = service::install(&repo, interval, refresh, &exe)?;
+            for path in paths {
+                println!("installed {}", path.display());
+            }
+            Ok(())
+        }
+        "uninstall" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let paths = service::uninstall(&repo)?;
+            for path in paths {
+                println!("removed {}", path.display());
+            }
+            Ok(())
+        }
+        "status" => {
+            reject_extra(rest)?;
+            let repo = Repo::discover()?;
+            let (installed, paths) = service::status(&repo)?;
+            println!(
+                "service {}",
+                if installed {
+                    "installed"
+                } else {
+                    "not installed"
+                }
+            );
+            for path in paths {
+                println!("{}", path.display());
+            }
+            Ok(())
+        }
+        other => fail(format!(
+            "unknown service action `{other}`; usage: supertree service <install|uninstall|status>"
+        )),
+    }
 }
 
 fn cmd_mount(args: &[String]) -> Res<()> {

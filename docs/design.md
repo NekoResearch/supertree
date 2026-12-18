@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.7)
+## Layered architecture (0.8)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -21,11 +21,14 @@ crates/supertree-core/      library, no platform storage calls
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
   local.rs                  configured local file copy from main checkout
+  maintenance.rs            locked gc plus conditional golden refresh
+  service.rs                LaunchAgent/systemd rendering and validation
   util.rs, lock.rs          atomic files, key-value records, flock
 
 crates/supertree/           binary crate, platform selection and CLI
   platform/macos.rs         APFS disk image backend
   platform/linux.rs         btrfs image snapshot backend
+  service.rs                user LaunchAgent / systemd unit installation
   main.rs                   argument parsing, ProcessTasks, command dispatch
 ```
 
@@ -114,6 +117,29 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.8
+
+- Scheduled maintenance. `maintenance::run` takes a nonblocking `maintain.lock` (skipping
+  when another maintenance run is active), runs `gc`, and with refresh checks whether the
+  configured base commit moved; only then does it run `golden::refresh`. It reports the GC
+  counts, up-to-date state, and new golden generation.
+- Cross-platform user service rendering in `supertree-core::service`: FNV-1a 64-bit repo
+  key, LaunchAgent plist with XML escaping, systemd user service and timer with proper
+  unit quoting and stdout/stderr append log path. Validation bounds interval to 5..10080
+  minutes, rejects malformed keys, empty/newline paths and invalid log paths.
+- CLI `maintain [--refresh]`, `service install [--interval <minutes>] [--no-refresh]`,
+  `service status`, and `service uninstall`. macOS writes and bootstraps the plist under
+  `~/Library/LaunchAgents`; Linux writes the service/timer under `$XDG_CONFIG_HOME/systemd/
+  user`, reloads the user manager, and enables the timer. Tests drive a fake
+  `launchctl`/`systemctl` and verify rendered unit contents, status, uninstall, and
+  maintain refresh behavior.
+- Limits: 5..10080 minute interval, one nonblocking maintain lock, service log under repo
+  state, no new dependencies.
+- FileLock releases flock explicitly with LOCK_UN in Drop before closing. This fixes a real
+  macOS test flake where a concurrently forked child transiently inherited the maintenance
+  lock fd (until exec closed CLOEXEC), keeping the lock alive after the parent dropped it
+  and causing an immediate re-acquire to report a false overlap.
 
 ## Added in 0.7
 
@@ -295,6 +321,8 @@ not benchmarked yet, only verified functionally.
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes |
 | Checkpoints | 64 max per clone, label 256 bytes max |
+| Maintenance interval | 5 to 10080 minutes, default 60 |
+| Service identifiers | 16 hex-char repo key; one maintain lock per repo |
 | Trash keep days | 0 to 3650, default 7, 0 keeps forever |
 | Subprocess timeout | default 120 s, override 1 to 3600 s, output cap 8 MiB per stream |
 | Stale pool slot age | 600 s for claiming markers and incomplete slot folders |
@@ -334,5 +362,4 @@ not benchmarked yet, only verified functionally.
 
 - Directory-level CoW snapshots on unprivileged Linux (no mounted btrfs image).
 - macOS 26 ASIF attach path once testable.
-- Scheduled background service for auto-refresh and trash expiry (currently explicit `gc`).
 - TUI, desktop app, and agent hooks beyond the bundled skill.

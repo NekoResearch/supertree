@@ -69,6 +69,10 @@ supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
                  [--copy <path>]... [--trash-keep-days <n>] [--full]
 supertree gc
+supertree maintain [--refresh]
+supertree service install [--interval <minutes>] [--no-refresh]
+supertree service status
+supertree service uninstall
 supertree deinit
 ```
 
@@ -127,6 +131,15 @@ supertree deinit
   whose definition changed). Steps without `--watch` always rerun. `--full` builds a
   fresh golden storage and reruns every warm step. The swap is atomic, old storage is
   removed, and stale pool slots are replaced. Existing clones are untouched.
+- `maintain [--refresh]` runs `gc` under a nonblocking maintenance lock (skipping if another
+  maintenance run is active), then with `--refresh` checks whether the configured base
+  moved and runs `refresh` only when it did.
+- `service install [--interval <minutes>] [--no-refresh]` installs a per-repository
+  user-level scheduled maintenance job: a LaunchAgent on macOS or a systemd user
+  service/timer on Linux. The interval defaults to 60 minutes and must be 5 to 10080
+  (7 days). With refresh enabled the job runs `maintain --refresh`; `--no-refresh` runs
+  `gc` only. Logs go to `.git/supertree/logs/maintain.log`. `service status` reports
+  whether the unit files exist; `service uninstall` stops and removes the job.
 - `deinit` removes state, pool slots, and the empty clone root. It refuses while clones or
   retained trash entries exist; run `supertree trash empty` first.
 
@@ -238,7 +251,19 @@ failure to cover fallback, and Linux verification runs the probe with
 
 See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
 
-## Limitations in 0.6
+## Scheduled maintenance
+
+`supertree service install` creates a per-repository background job keyed by a hash of
+the canonical repository path, so multiple repositories can each have their own schedule
+and log. On macOS it writes `~/Library/LaunchAgents/com.supertree.maintain.<key>.plist`
+and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
+`$XDG_CONFIG_HOME/systemd/user/supertree-maintain-<key>.{service,timer}` (default
+`~/.config/systemd/user`), reloads the user manager, and enables the timer.
+`maintain` takes a nonblocking `maintain.lock`; if a run overlaps another maintenance
+run it exits successfully without work. The service runs as the logged-in user, so Linux
+btrfs mounts must be reachable through the configured user/fstab/sudo path.
+
+## Limitations in 0.8
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -250,7 +275,9 @@ See [docs/stability.md](docs/stability.md) for the stability checklist and known
 - Incremental refresh relies on git path diffs of configured `--watch` paths; steps
   without watches always rerun. Auto-detection only runs at `init`.
 - `--copy` handles files and symlinks only, not directories or glob patterns.
-- Trash auto-expires only when `supertree gc` runs; there is no background service yet.
+- Automatic refresh and trash expiry run through the per-user `supertree service` job
+  (LaunchAgent/systemd user timer), not a system daemon; the service must be installed per
+  repository. `maintain --refresh` only refreshes when the configured base commit moved.
 - Fork requires the source clone to be mounted.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind

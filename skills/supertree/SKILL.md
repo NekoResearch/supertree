@@ -72,6 +72,10 @@ supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
                  [--copy <path>]... [--trash-keep-days <n>] [--full]
 supertree gc
+supertree maintain [--refresh]
+supertree service install [--interval <minutes>] [--no-refresh]
+supertree service status
+supertree service uninstall
 supertree deinit
 ```
 
@@ -117,6 +121,13 @@ supertree deinit
   new commit.
 - `gc`: settle/retry trash, purge trash older than `trash_keep_days`, clean interrupted
   new/fork leftovers and stale pool slots, and retry busy macOS detach.
+- `maintain [--refresh]`: run locked GC and, with `--refresh`, refresh the golden only if
+  the configured base commit moved. Skips cleanly if another maintenance run holds the lock.
+- `service install [--interval <minutes>] [--no-refresh]`: install a per-repository
+  LaunchAgent (macOS) or systemd user service/timer (Linux) that runs maintenance every
+  5 to 10080 minutes (default 60). `service status` reports installed unit files;
+  `service uninstall` stops and removes the job. Logs go to
+  `.git/supertree/logs/maintain.log`.
 - `deinit`: remove state, pool entries, and the empty clone root. Refuses while clones or
   retained trash entries exist; run `supertree trash empty` first.
 
@@ -155,9 +166,9 @@ supertree deinit
   `supertree mount` or `supertree mount <name>` before using those clones.
 - On Linux, `supertree` prefers btrfs with mount permission (root, `/etc/fstab`, or
   `sudo -n`). If btrfs is unavailable it falls back to directory copies automatically
-  (`SUPERTREE_BACKEND=dir` forces that mode); report the warning to the user because the
-  fallback is not copy-on-write. If a mount fails while forcing btrfs, report the command
-  supertree prints rather than rewriting storage logic.
+  (`SUPERTREE_BACKEND=dir` forces that mode); on btrfs/XFS those copies use per-file
+  reflinks, on other filesystems byte copies. If a mount fails while forcing btrfs, report
+  the command supertree prints rather than rewriting storage logic.
 
 ## Platform notes
 
@@ -195,8 +206,8 @@ supertree deinit
 - Incremental warm skipping depends on configured `--watch` paths; steps without watches
   always rerun. Init auto-detects common lockfiles and their watch paths.
 - `--copy` handles files and symlinks, not directories or globs.
-- Trash expires only when `supertree gc` runs; run `supertree trash empty` for immediate
-  cleanup.
+- Trash expires on `supertree gc` or the installed per-repository `supertree service`
+  maintenance job; run `supertree trash empty` for immediate cleanup.
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
   on the same branch.

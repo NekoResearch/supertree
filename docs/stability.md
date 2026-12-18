@@ -1,4 +1,4 @@
-# Stability status (0.4.0)
+# Stability status (0.8.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -29,13 +29,17 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   mismatch refusal, cleanup on rm/force/gc/deinit, and racy restored-index marking so Git
   rechecks content regardless of same-second/same-size timestamps (regression property and
   macOS e2e cover the dirty snapshot case).
+- Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
+  the configured base commit moves; `service install/status/uninstall` manages per-repo
+  LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
+  5..10080 minute intervals and rendered unit property tests plus fake-tool CLI e2e.
 - Single-user concurrency: repo, pool, refresh, per-entry reap and creation locks guard
   state transitions; parallel `new` stress passed in tests.
 
 ## Known gaps that are not blockers for personal use
 
-- Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback is not
-  copy-on-write and is slow on large repos.
+- Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback uses
+  per-file reflinks on btrfs/XFS but still walks files per entry and copies bytes on ext4.
 - No TUI, desktop app, or editor/agent harness hooks beyond the bundled agent skill.
 - Linux btrfs remains the recommended backend for large repos; the directory fallback
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
@@ -49,6 +53,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.4.0 is stable for the default init/new/ls/rm/restore/trash/fork/refresh/gc/
-deinit workflow when the repository is not relying on the known gaps above. Treat Windows,
-ext4/unprivileged Linux, incremental warm builds, and checkpoints as future work.
+permissions, 0.8.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
+the known gaps above. Treat Windows, macOS 26 ASIF, directory-level unprivileged Linux CoW
+snapshots, TUI/desktop integrations, and directory/glob `--copy` as future work.

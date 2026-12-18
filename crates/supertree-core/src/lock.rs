@@ -11,9 +11,16 @@ unsafe extern "C" {
 
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
+const LOCK_UN: i32 = 8;
 
 pub struct FileLock {
     _file: File,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = unsafe { flock(self._file.as_raw_fd(), LOCK_UN) };
+    }
 }
 
 impl FileLock {

@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -150,7 +150,6 @@ fn supertree_ok(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-#[cfg(target_os = "linux")]
 fn supertree_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut command = Command::new(bin());
     command.current_dir(cwd).args(args);
@@ -162,7 +161,6 @@ fn supertree_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Outpu
         .unwrap_or_else(|e| panic!("spawn supertree {args:?}: {e}"))
 }
 
-#[cfg(target_os = "linux")]
 fn supertree_ok_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
     let output = supertree_with_env(cwd, args, envs);
     assert!(
@@ -852,5 +850,143 @@ fn checkpoint_and_rewind_cli() {
     let removed = supertree(&repo, &["rm", "b1", "--force", "--delete-branch"]);
     assert!(removed.status.success());
     assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
+}
+
+#[test]
+fn service_install_status_uninstall_and_maintain_cli() {
+    let sandbox = Sandbox::new("service");
+    let repo = make_repo(&sandbox);
+    let init = supertree(
+        &repo,
+        &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let fakebin = sandbox.root.join("fakebin");
+    fs::create_dir_all(&fakebin).unwrap();
+    let home = sandbox.root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let command_log = sandbox.root.join("service-commands.log");
+    let tool = if cfg!(target_os = "macos") {
+        "launchctl"
+    } else {
+        "systemctl"
+    };
+    let script = fakebin.join(tool);
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> \"{}\"\nexit 0\n",
+            command_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path_value = format!(
+        "{}:{}",
+        fakebin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let xdg = home.join(".config");
+    let envs = [
+        ("HOME", home.to_str().unwrap()),
+        ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+        ("PATH", path_value.as_str()),
+    ];
+    let installed = supertree_with_env(&repo, &["service", "install", "--interval", "15"], &envs);
+    assert!(
+        installed.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let canonical_repo = repo.canonicalize().unwrap();
+    let key = supertree_core::service::repo_key(&canonical_repo);
+    #[cfg(target_os = "macos")]
+    {
+        let plist = home
+            .join("Library/LaunchAgents")
+            .join(format!("com.supertree.maintain.{key}.plist"));
+        let text = fs::read_to_string(&plist).unwrap();
+        assert!(text.contains("--refresh"));
+        assert!(text.contains("<integer>900</integer>"));
+        assert!(text.contains("maintain"));
+        let lint = Command::new("plutil")
+            .arg("-lint")
+            .arg(&plist)
+            .output()
+            .unwrap();
+        assert!(
+            lint.status.success(),
+            "plist lint failed: {}",
+            String::from_utf8_lossy(&lint.stdout)
+        );
+        let log = fs::read_to_string(&command_log).unwrap();
+        assert!(log.contains("bootstrap"));
+        assert!(log.contains(&plist.to_string_lossy().to_string()));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let unit = home
+            .join(".config/systemd/user")
+            .join(format!("supertree-maintain-{key}.service"));
+        let timer = home
+            .join(".config/systemd/user")
+            .join(format!("supertree-maintain-{key}.timer"));
+        let service_text = fs::read_to_string(&unit).unwrap();
+        let timer_text = fs::read_to_string(&timer).unwrap();
+        assert!(service_text.contains("--refresh"));
+        assert!(service_text.contains("maintain"));
+        assert!(service_text.contains("StandardOutput=\"append:"));
+        assert!(service_text.contains("maintain.log"));
+        assert!(timer_text.contains("OnUnitActiveSec=15min"));
+        let log = fs::read_to_string(&command_log).unwrap();
+        assert!(log.contains("daemon-reload"));
+        assert!(log.contains("enable --now"));
+        assert!(log.contains(&format!("supertree-maintain-{key}.timer")));
+    }
+    let status = supertree_ok_with_env(&repo, &["service", "status"], &envs);
+    assert!(
+        status.contains("service installed"),
+        "status was {status:?}"
+    );
+    let uninstalled = supertree_with_env(&repo, &["service", "uninstall"], &envs);
+    assert!(
+        uninstalled.status.success(),
+        "uninstall failed: {}",
+        String::from_utf8_lossy(&uninstalled.stderr)
+    );
+    let status = supertree_ok_with_env(&repo, &["service", "status"], &envs);
+    assert!(
+        status.contains("service not installed"),
+        "status was {status:?}"
+    );
+    let log = fs::read_to_string(&command_log).unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(log.contains("bootout"));
+    } else {
+        assert!(log.contains("disable --now"));
+    }
+
+    let maintain = supertree(&repo, &["maintain", "--refresh"]);
+    assert!(
+        maintain.status.success(),
+        "maintain failed: {}",
+        String::from_utf8_lossy(&maintain.stderr)
+    );
+    assert!(String::from_utf8_lossy(&maintain.stdout).contains("golden up to date"));
+    fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]).status.success());
+    assert!(git(&repo, &["commit", "-qm", "c2"]).status.success());
+    let maintain = supertree(&repo, &["maintain", "--refresh"]);
+    assert!(
+        maintain.status.success(),
+        "maintain refresh failed: {}",
+        String::from_utf8_lossy(&maintain.stderr)
+    );
+    assert!(String::from_utf8_lossy(&maintain.stdout).contains("refreshed golden gen 2"));
     assert!(supertree(&repo, &["deinit"]).status.success());
 }

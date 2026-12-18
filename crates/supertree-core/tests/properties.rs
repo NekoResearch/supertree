@@ -12,12 +12,14 @@ use supertree_core::git;
 use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::lock::FileLock;
+use supertree_core::maintenance;
 use supertree_core::model::{
     CloneMeta, Config, GoldenMeta, PoolMeta, TrashEntry, WarmStep, validate_copy_paths,
     validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
 };
 use supertree_core::pool;
 use supertree_core::repo::{Repo, sanitize_name, validate_name};
+use supertree_core::service::{self, ServiceSpec};
 use supertree_core::task::Tasks;
 use supertree_core::trash;
 use supertree_core::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write};
@@ -1790,4 +1792,117 @@ fn checkpoint_rewind_roundtrip_and_rollback() {
     trash::remove(&repo, &backend, &tasks, "b1", true, true).unwrap();
     trash::empty(&repo, &backend).unwrap();
     golden::deinit(&repo, &backend).unwrap();
+}
+
+#[test]
+fn maintenance_runs_gc_and_refreshes_only_when_base_moves() {
+    let root = TempRoot::new("maintain");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    fs::write(repo.main_root.join("src/a.txt"), "v2\n").unwrap();
+    assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
+    assert!(git::run(&repo.main_root, &["commit", "-qm", "c2"]).is_ok());
+
+    let gc_only = maintenance::run(&repo, &backend, false).unwrap();
+    assert!(!gc_only.skipped_lock);
+    assert!(!gc_only.up_to_date);
+    assert!(gc_only.refreshed.is_none());
+    assert_eq!(repo.current_generation().unwrap(), 1);
+
+    let refreshed = maintenance::run(&repo, &backend, true).unwrap();
+    assert!(!refreshed.skipped_lock);
+    assert!(!refreshed.up_to_date);
+    let meta = refreshed.refreshed.expect("refresh expected");
+    assert_eq!(meta.generation, 2);
+    assert_eq!(repo.current_generation().unwrap(), 2);
+    let clone = clone::new_clone(&repo, &backend, &tasks, "after", None).unwrap();
+    assert_eq!(fs::read_to_string(clone.join("src/a.txt")).unwrap(), "v2\n");
+
+    let again = maintenance::run(&repo, &backend, true).unwrap();
+    assert!(again.up_to_date);
+    assert!(again.refreshed.is_none());
+    assert_eq!(repo.current_generation().unwrap(), 2);
+
+    let lock = FileLock::acquire(&repo.state_dir.join("maintain.lock")).unwrap();
+    let skipped = maintenance::run(&repo, &backend, true).unwrap();
+    assert!(skipped.skipped_lock);
+    assert!(skipped.refreshed.is_none());
+    drop(lock);
+    trash::remove(&repo, &backend, &tasks, "after", false, true).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    golden::deinit(&repo, &backend).unwrap();
+}
+
+#[test]
+fn service_rendering_and_validation_property() {
+    let mut rng = Rng(0x9988_7766_5544_3322);
+    let keys = ["0123456789abcdef", "fedcba9876543210"];
+    for iteration in 0..60u32 {
+        let key = rng.pick(&keys).to_string();
+        let minutes = (rng.below(10_076) + 5) as u32;
+        let refresh = rng.below(2) == 0;
+        let exe = format!("/opt/supertree & <bin {iteration}>");
+        let cwd = format!("/tmp/work \"repo\" <{iteration}> & %h");
+        let log = format!("/tmp/work/log-{iteration}.log");
+        let spec = ServiceSpec {
+            repo_key: key.clone(),
+            executable: exe.clone(),
+            working_directory: cwd.clone(),
+            refresh,
+            interval_minutes: minutes,
+            log_path: Some(log.clone()),
+        };
+        let plist = service::render_launchd_plist(&spec).unwrap();
+        assert!(plist.contains(&format!(
+            "<string>{}</string>",
+            service::launchd_label(&key)
+        )));
+        assert!(plist.contains(&format!("<integer>{}</integer>", minutes * 60)));
+        assert!(!plist.contains("<bin"));
+        assert!(plist.contains("&lt;"));
+        assert!(plist.contains("&amp;"));
+        assert_eq!(plist.contains("--refresh"), refresh);
+        let unit = service::render_systemd_service(&spec).unwrap();
+        assert!(unit.contains("Type=oneshot"));
+        assert!(unit.contains("maintain"));
+        assert_eq!(unit.contains("--refresh"), refresh);
+        assert!(unit.contains("%%"));
+        assert!(unit.contains("\\\""));
+        let timer = service::render_systemd_timer(&spec).unwrap();
+        assert!(timer.contains(&format!("OnUnitActiveSec={minutes}min")));
+        assert!(timer.contains(&format!("Unit={}", service::systemd_unit_names(&key).0)));
+        assert!(timer.contains("WantedBy=timers.target"));
+        let _ = log;
+    }
+    assert!(service::validate_interval(5).is_ok());
+    assert!(service::validate_interval(10_080).is_ok());
+    assert!(service::validate_interval(4).is_err());
+    assert!(service::validate_interval(10_081).is_err());
+    let key = service::repo_key(std::path::Path::new("/tmp/repo"));
+    assert_eq!(key.len(), 16);
+    assert!(key.chars().all(|ch| ch.is_ascii_hexdigit()));
+    assert_eq!(key, service::repo_key(std::path::Path::new("/tmp/repo")));
+    assert_ne!(key, service::repo_key(std::path::Path::new("/tmp/repo2")));
+    let invalid = ServiceSpec {
+        repo_key: "not-a-key".to_string(),
+        executable: "/bin/x".to_string(),
+        working_directory: "/tmp".to_string(),
+        refresh: false,
+        interval_minutes: 60,
+        log_path: None,
+    };
+    assert!(service::render_launchd_plist(&invalid).is_err());
+    assert!(service::render_systemd_service(&invalid).is_err());
+    assert!(service::render_systemd_timer(&invalid).is_err());
+    let newline = ServiceSpec {
+        repo_key: key,
+        executable: "/bin/x\n".to_string(),
+        working_directory: "/tmp".to_string(),
+        refresh: false,
+        interval_minutes: 60,
+        log_path: None,
+    };
+    assert!(newline.validate().is_err());
 }
