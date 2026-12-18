@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.11)
+## Layered architecture (0.12)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -21,6 +21,7 @@ crates/supertree-core/      library, no platform storage calls
   clone.rs                  new, list, mount
   trash.rs                  deferred removal, gc, reaper
   local.rs                  configured local file/dir/glob copy from main checkout
+  macos_image.rs            macOS ASIF/sparse format request parsing, probe tokens, selection
   tui.rs                    bounded terminal UI state machine and input decoding
   maintenance.rs            locked gc plus conditional golden refresh
   service.rs                LaunchAgent/systemd rendering and validation
@@ -72,8 +73,9 @@ Linux:
 
 ## macOS backend
 
-Same CoW primitive as clove and the 0.1 implementation. One sparseimage per golden
-generation and per clone, `clonefile(2)` for O(1) image copies, `hdiutil` attach/detach,
+Same CoW primitive as clove and the 0.1 implementation. One image per golden generation
+and per clone (ASIF when supported since 0.12, else sparseimage), `clonefile(2)` for O(1)
+image copies, `hdiutil`/`diskutil image` attach, `diskutil eject` detach,
 warm pool slots pre-mounted at hidden paths under `<repo>.supertree`, deferred unmount on
 `rm`.
 
@@ -119,6 +121,35 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.12
+
+- macOS ASIF images with capability detection and fallback. `supertree-core::macos_image`
+  defines `image.asif` and `image.sparseimage`, parses `SUPERTREE_MACOS_IMAGE`
+  (`auto`/`asif`/`sparse`, case-insensitive, 4096-byte cap), tests ASIF capability by
+  token-scanning `diskutil image create blank --help` output case-insensitively, and
+  selects ASIF only when requested/auto and supported; explicit `sparse` skips probing,
+  while explicit `asif` falls back to sparse when unsupported.
+- macOS backend probes once per fresh golden creation (`LANG=C`/`LC_ALL=C`, bounded by
+  command timeout), creates ASIF with `diskutil image create blank --fs APFS --format
+  ASIF --size <size> --volumeName supertree <path>`, and attaches ASIF with
+  `diskutil image attach --nobrowse --mountPoint <mountPoint> <image>`. Classic sparse
+  continues to use `hdiutil create -type SPARSE -fs APFS` and `hdiutil attach`. All image
+  paths detect their format from the existing `image.asif`/`image.sparseimage` filename,
+  and derived golden clones, pool slots, forks, clones, and checkpoints preserve the
+  source filename/format. Missing-image paths default to sparse for cleanup/bytes only;
+  fresh creation writes an explicit target name. Checkpoint restore derives the live path
+  from the saved checkpoint image name, and checkpoint deletion removes either format.
+- Detach now uses `diskutil eject <mount>` or `diskutil eject force <mount>` for both
+  formats (verified on macOS 15.4.1 sparse and consistent with ASIF-only diskutil image
+  tooling on macOS 26/27).
+- Tests: cross-platform core property test covers env request parsing/validation,
+  case-insensitive ASIF help-token detection with false-positive fixtures, and all
+  requested/support selection combinations; macOS unit tests lock the exact ASIF create,
+  attach, and eject argument vectors and exercise asif/sparse existing-image discovery,
+  format-from-filename, sibling target naming, and empty-dir sparse default. Host e2e
+  continues to verify real sparse fallback since macOS 15.4.1 `diskutil ... --help` lacks
+  ASIF.
 
 ## Added in 0.11
 
@@ -381,7 +412,8 @@ not benchmarked yet, only verified functionally.
   clones, Linux size parser rejecting `1 G`, background refill/reap skipping while the
   refresh lock is held or storage is unmounted, background tasks never recreating state
   after deinit, `rm --force` / `mount` ensuring the Linux volume is mounted first, TUI
-  bounded navigation/confirmation/removal safety, copy
+  bounded navigation/confirmation/removal safety, macOS ASIF probe/selection/fallback and
+  command vectors, copy
   path validation rejecting `a/./b` and `.git`, directory/glob copy bounds and safety,
   restore roundtrip preserving dirty state and
   recreating deleted branches, copy freshness from main, base/existing new modes, and fork
@@ -405,6 +437,7 @@ not benchmarked yet, only verified functionally.
 | Config field | 4096 bytes max, no newlines |
 | Pool cleanup slots | 256 max before `deinit` refuses |
 | Image size | configured max, default 300G; Linux parses K/M/G/T binary units up to 1 EiB |
+| macOS image format | `auto`/`asif`/`sparse` request max 4096 bytes; ASIF only if bounded `diskutil` help probe lists it; fallback sparse otherwise |
 | Sim tree copy | 10,000 directory entries max |
 | Test cleanup walk | 10,000 directories max |
 | Background tasks | one refill under `pool/lock`; one reaper per trash entry under `reap.lock`; refresh-lock guard waits at most 1000 ms |
@@ -439,5 +472,5 @@ not benchmarked yet, only verified functionally.
 ## Roadmap
 
 - Directory-level CoW snapshots on unprivileged Linux (no mounted btrfs image).
-- macOS 26 ASIF attach path once testable.
+- Live validation of macOS 26 ASIF creation/attach on a macOS 26+ host.
 - TUI, desktop app, and agent hooks beyond the bundled skill.

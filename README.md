@@ -6,7 +6,13 @@ Instant copy-on-write Git worktrees on macOS and Linux.
 an O(1) clone of that golden state, registered as a normal Git worktree. Dependencies and
 ignored build output warmed into the golden image come along for free.
 
-- macOS: APFS disk image, `clonefile(2)`, `hdiutil`, pre-mounted warm pool slots.
+- macOS: APFS disk image, `clonefile(2)`, pre-mounted warm pool slots. macOS 26+ uses
+  ASIF (`diskutil image create blank --format ASIF`, `diskutil image attach`) when
+  capability probing finds ASIF in `diskutil image create blank --help`; otherwise it
+  falls back to classic sparseimages through `hdiutil`. Set
+  `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` (default `auto`) to override; `asif` still
+  falls back when ASIF is unavailable, and `sparse` forces sparseimages. Detach uses
+  `diskutil eject` (`force` when requested).
 - Linux: one btrfs image per repository mounted once, subvolume snapshots for golden,
   pool slots, and clones.
 
@@ -16,7 +22,7 @@ Design, benchmarks, fault model, and property tests: [docs/design.md](docs/desig
 
 ## Requirements
 
-- macOS with `hdiutil` and APFS (tested on macOS 15.4), or Linux with `btrfs-progs`
+- macOS with APFS and `hdiutil` (macOS 15.4 tested; `diskutil image` on macOS 26+ for ASIF), or Linux with `btrfs-progs`
   (`btrfs`, `mkfs.btrfs`) and mounting support.
 - Linux prefers one btrfs loop image per repo at `<repo>.supertree`. The first mount needs
   root through direct `mount`, an `/etc/fstab` entry with `user`, or `sudo -n`. If btrfs
@@ -164,7 +170,7 @@ directory.
 <repo>/.git/supertree/            state, config, metas, locks, logs, trash
 <repo>.supertree/<name>/<repo>    worktree
 
-macOS: <name> is a mounted sparseimage volume, cached pool slots are mounted ahead.
+macOS: <name> is a mounted APFS image volume (ASIF or sparseimage), cached pool slots are mounted ahead.
 Linux: <repo>/.git/supertree/pool.btrfs is mounted once at <repo>.supertree;
        golden, pool slots, clones, and hidden trash are btrfs subvolumes in it.
 ```
@@ -275,12 +281,15 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.11
+## Limitations in 0.12
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
   on btrfs, the mounted btrfs backend is much faster.
-- macOS 26 ASIF images are not used; macOS uses classic sparseimages.
+- macOS 26 ASIF image creation/attach is selected by capability probe and covered by
+  command/selection tests, but the real ASIF path could not be exercised on the macOS
+  15.4.1 verification host; classic sparseimage create/attach/detach is covered by host
+  e2e.
 - Disk usage is approximate and backend-specific (`du` above).
 - `--existing` cannot check out a branch already active in another worktree; detached
   clones are not supported.

@@ -1,4 +1,4 @@
-# Stability status (0.11.0)
+# Stability status (0.12.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -36,6 +36,11 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   pattern, 65,536 expansion states, and 64 components deep. Property tests cover matching,
   recursion, freshness, safety, and bounds; CLI e2e covers directories and globs on macOS
   and Linux.
+- macOS ASIF capability detection with sparseimage fallback: `diskutil image create blank
+  --help` probe token check, `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` override, exact
+  create/attach/eject argument unit tests, format-preserving image paths for golden,
+  pool, clone, fork, and checkpoints, and `diskutil eject` detach verified by host sparse
+  e2e. ASIF selection/fallback is deterministic property-tested on macOS and Linux.
 - Bounded TUI (`supertree tui`): fixed 80-column/12-row paged clone view with selection
   navigation, mount, refresh, confirmed clean-only removal, error messages in the status
   line, scripted non-TTY input for tests, and TTY raw-mode stty settings restored by a
@@ -56,7 +61,9 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   terminal/line based and covers clone status, mount, refresh, and confirmed removal only.
 - Linux btrfs remains the recommended backend for large repos; the directory fallback
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
-- macOS 26 ASIF attach path is untested; classic sparseimages are used.
+- macOS 26 ASIF live creation/attach could not be run on the macOS 15.4.1 verification
+  host; probe selection, command vectors, and sparse fallback are tested, and sparse
+  create/attach/eject runs in host e2e.
 - `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
 - In-flight `new`/`fork` are protected by creating locks; if a process crashes, the
   next `gc` deletes the recorded branch only when it is unchanged and not checked out.
@@ -69,7 +76,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.11.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.12.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
-the known gaps above. Treat Windows, macOS 26 ASIF, directory-level unprivileged Linux CoW
-snapshots, and a desktop app as future work.
+the known gaps above. Treat Windows, directory-level unprivileged Linux CoW snapshots, and
+a desktop app as future work.

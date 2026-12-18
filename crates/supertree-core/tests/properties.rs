@@ -13,6 +13,7 @@ use supertree_core::golden;
 use supertree_core::golden::BuildOptions;
 use supertree_core::local;
 use supertree_core::lock::FileLock;
+use supertree_core::macos_image::{self, MacosImageFormat};
 use supertree_core::maintenance;
 use supertree_core::model::{
     CloneMeta, Config, CreatingMeta, GoldenMeta, PoolMeta, TrashEntry, WarmStep,
@@ -1259,6 +1260,88 @@ fn copy_paths_copy_fresh_from_main_checkout() {
     assert_eq!(fs::read_to_string(b1.join(".env.local")).unwrap(), "A=1\n");
     assert_invariants(&repo, &backend);
     let _ = tasks;
+}
+
+#[test]
+fn macos_image_format_selection_and_probe_property() {
+    let mut rng = Rng(0xa51f_2026_2600_0001);
+    let requests: [Option<&str>; 8] = [
+        None,
+        Some("auto"),
+        Some(""),
+        Some("sparse"),
+        Some("ASIF"),
+        Some(" Sparse "),
+        Some("asif"),
+        Some("auto"),
+    ];
+    for _ in 0..120u32 {
+        let request = *rng.pick(&requests);
+        let parsed = macos_image::parse_image_request(request).unwrap();
+        let expected_request = match request.map(|value| value.trim().to_ascii_lowercase()) {
+            None => None,
+            Some(value) if value.is_empty() || value == "auto" => None,
+            Some(value) if value == "asif" => Some(MacosImageFormat::Asif),
+            Some(value) if value == "sparse" => Some(MacosImageFormat::Sparse),
+            Some(_) => unreachable!(),
+        };
+        assert_eq!(parsed, expected_request);
+        let supported = rng.below(2) == 0;
+        let selected = macos_image::select_image_format(parsed, supported);
+        match (parsed, supported) {
+            (Some(MacosImageFormat::Sparse), true) => {
+                assert_eq!(selected, MacosImageFormat::Sparse)
+            }
+            (Some(MacosImageFormat::Sparse), false) => {
+                assert_eq!(selected, MacosImageFormat::Sparse)
+            }
+            (Some(MacosImageFormat::Asif), true) => {
+                assert_eq!(selected, MacosImageFormat::Asif)
+            }
+            (Some(MacosImageFormat::Asif), false) => {
+                assert_eq!(selected, MacosImageFormat::Sparse)
+            }
+            (None, true) => assert_eq!(selected, MacosImageFormat::Asif),
+            (None, false) => assert_eq!(selected, MacosImageFormat::Sparse),
+        }
+    }
+    assert!(macos_image::parse_image_request(Some("bogus")).is_err());
+    assert!(macos_image::parse_image_request(Some(&"x".repeat(4097))).is_err());
+    assert!(
+        macos_image::parse_image_request(Some("auto"))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        macos_image::parse_image_request(Some("ASIF")).unwrap(),
+        Some(MacosImageFormat::Asif)
+    );
+    assert!(macos_image::help_mentions_asif(
+        "  -f, --format <format>  one of [\"RAW\", \"ASIF\", \"UDSB\"]"
+    ));
+    assert!(macos_image::help_mentions_asif("format = asif"));
+    assert!(!macos_image::help_mentions_asif(
+        "  -f, --format <format>  one of [\"RAW\", \"UDSB\"]"
+    ));
+    assert!(!macos_image::help_mentions_asif("basif is not asiff"));
+    assert_eq!(MacosImageFormat::Asif.label(), "asif");
+    assert_eq!(MacosImageFormat::Sparse.label(), "sparseimage");
+    assert_ne!(
+        MacosImageFormat::Asif.file_name(),
+        MacosImageFormat::Sparse.file_name()
+    );
+    assert!(MacosImageFormat::Asif.file_name().ends_with(".asif"));
+    assert!(
+        MacosImageFormat::Sparse
+            .file_name()
+            .ends_with(".sparseimage")
+    );
+    for supported in [false, true] {
+        assert_eq!(
+            macos_image::select_image_format(Some(MacosImageFormat::Sparse), supported),
+            MacosImageFormat::Sparse
+        );
+    }
 }
 
 #[test]

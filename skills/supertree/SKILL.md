@@ -180,8 +180,11 @@ supertree deinit
 
 ## Platform notes
 
-- macOS uses APFS sparseimages, `hdiutil`, and a pre-mounted warm pool, with deferred
-  detach on removal.
+- macOS uses APFS images and a pre-mounted warm pool with deferred detach on removal.
+  macOS 26+ selects ASIF via `diskutil image` when capability probing confirms support;
+  otherwise it falls back to classic sparseimages via `hdiutil`. Override with
+  `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` (explicit `asif` still falls back if
+  unsupported; `sparse` forces classic). Detach uses `diskutil eject`.
 - Linux uses one btrfs image per repo at `<repo>/.git/supertree/pool.btrfs` mounted at
   `<repo>.supertree`; golden, pool slots, clones, and hidden trash are btrfs subvolumes.
   Clones are available whenever the one repo volume is mounted. Without btrfs access,

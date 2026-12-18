@@ -6,6 +6,7 @@ pub mod git;
 pub mod golden;
 pub mod local;
 pub mod lock;
+pub mod macos_image;
 pub mod maintenance;
 pub mod model;
 pub mod pool;

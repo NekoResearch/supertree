@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use supertree_core::backend::{Backend, GoldenStart};
+use supertree_core::macos_image::{
+    MACOS_IMAGE_ENV, MacosImageFormat, help_mentions_asif, parse_image_request, select_image_format,
+};
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
 use supertree_core::util::{Res, command_timeout, fail, now_id, run_command};
 
-const IMAGE_FILE: &str = "image.sparseimage";
 const POOL_PREFIX: &str = ".supertree-pool-";
 
 pub struct MacBackend;
@@ -49,16 +51,86 @@ fn golden_mount(repo: &Repo) -> PathBuf {
     repo.state_dir.join("golden").join("mnt")
 }
 
+fn existing_image_in(dir: &Path) -> Option<PathBuf> {
+    assert!(dir.is_absolute());
+    for format in [MacosImageFormat::Asif, MacosImageFormat::Sparse] {
+        let candidate = dir.join(format.file_name());
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn image_path(dir: &Path) -> PathBuf {
+    assert!(dir.is_absolute());
+    existing_image_in(dir).unwrap_or_else(|| dir.join(MacosImageFormat::Sparse.file_name()))
+}
+
+fn image_format_of(path: &Path) -> Res<MacosImageFormat> {
+    assert!(path.is_absolute());
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) if name == MacosImageFormat::Asif.file_name() => Ok(MacosImageFormat::Asif),
+        Some(name) if name == MacosImageFormat::Sparse.file_name() => Ok(MacosImageFormat::Sparse),
+        _ => fail(format!(
+            "unexpected mac image file name: {}",
+            path.display()
+        )),
+    }
+}
+
+fn sibling_image_path(dir: &Path, source: &Path) -> PathBuf {
+    assert!(dir.is_absolute());
+    assert!(source.is_absolute());
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("image source has UTF-8 file name");
+    assert!(
+        name == MacosImageFormat::Asif.file_name() || name == MacosImageFormat::Sparse.file_name()
+    );
+    dir.join(name)
+}
+
 fn golden_image(repo: &Repo, generation: u32) -> PathBuf {
-    repo.golden_gen_dir(generation).join(IMAGE_FILE)
+    image_path(&repo.golden_gen_dir(generation))
 }
 
 fn clone_image(repo: &Repo, name: &str) -> PathBuf {
-    repo.clone_dir(name).join(IMAGE_FILE)
+    image_path(&repo.clone_dir(name))
 }
 
 fn pool_image(repo: &Repo, slot: u32) -> PathBuf {
-    repo.pool_slot_dir(slot).join(IMAGE_FILE)
+    image_path(&repo.pool_slot_dir(slot))
+}
+
+fn probe_asif_support() -> bool {
+    let mut command = Command::new("diskutil");
+    command.args(["image", "create", "blank", "--help"]);
+    command.env("LANG", "C").env("LC_ALL", "C");
+    let Ok(output) = run_command(command, "probe diskutil ASIF support", command_timeout()) else {
+        return false;
+    };
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    help_mentions_asif(&text)
+}
+
+fn choose_image_format() -> Res<MacosImageFormat> {
+    let requested = match std::env::var_os(MACOS_IMAGE_ENV) {
+        Some(raw) => {
+            let text = raw
+                .to_str()
+                .ok_or_else(|| format!("{MACOS_IMAGE_ENV} must be valid UTF-8"))?;
+            parse_image_request(Some(text))?
+        }
+        None => None,
+    };
+    if requested == Some(MacosImageFormat::Sparse) {
+        return Ok(MacosImageFormat::Sparse);
+    }
+    let supported = probe_asif_support();
+    Ok(select_image_format(requested, supported))
 }
 
 fn create_sparse_image(path: &Path, size: &str) -> Res<()> {
@@ -80,6 +152,65 @@ fn create_sparse_image(path: &Path, size: &str) -> Res<()> {
         path.as_os_str().to_owned(),
     ];
     run("hdiutil", &args, "create golden image").map(|_| ())
+}
+
+fn asif_create_args(path: &Path, size: &str) -> Vec<OsString> {
+    assert!(path.is_absolute());
+    assert!(!size.is_empty());
+    vec![
+        os("image"),
+        os("create"),
+        os("blank"),
+        os("--fs"),
+        os("APFS"),
+        os("--format"),
+        os("ASIF"),
+        os("--size"),
+        os(size),
+        os("--volumeName"),
+        os("supertree"),
+        path.as_os_str().to_owned(),
+    ]
+}
+
+fn asif_attach_args(image: &Path, mount: &Path) -> Vec<OsString> {
+    assert!(image.is_absolute());
+    assert!(mount.is_absolute());
+    vec![
+        os("image"),
+        os("attach"),
+        os("--nobrowse"),
+        os("--mountPoint"),
+        mount.as_os_str().to_owned(),
+        image.as_os_str().to_owned(),
+    ]
+}
+
+fn eject_args(mount: &Path, force: bool) -> Vec<OsString> {
+    assert!(mount.is_absolute());
+    let mut args = vec![os("eject")];
+    if force {
+        args.push(os("force"));
+    }
+    args.push(mount.as_os_str().to_owned());
+    args
+}
+
+fn create_asif_image(path: &Path, size: &str) -> Res<()> {
+    assert!(path.is_absolute());
+    assert!(!size.is_empty());
+    if path.exists() {
+        return fail(format!("image already exists: {}", path.display()));
+    }
+    let args = asif_create_args(path, size);
+    run("diskutil", &args, "create golden ASIF image")?;
+    if !path.is_file() {
+        return fail(format!(
+            "diskutil reported success but ASIF image is missing: {}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn clone_image_file(source: &Path, target: &Path) -> Res<()> {
@@ -114,16 +245,24 @@ fn attach(image: &Path, mount: &Path) -> Res<()> {
         return fail(format!("already mounted: {}", mount.display()));
     }
     prepare_mountpoint(mount)?;
-    let args = vec![
-        os("attach"),
-        os("-nobrowse"),
-        os("-noautoopen"),
-        os("-noverify"),
-        os("-mountpoint"),
-        mount.as_os_str().to_owned(),
-        image.as_os_str().to_owned(),
-    ];
-    let output = run("hdiutil", &args, "attach image")?;
+    let output = match image_format_of(image)? {
+        MacosImageFormat::Sparse => {
+            let args = vec![
+                os("attach"),
+                os("-nobrowse"),
+                os("-noautoopen"),
+                os("-noverify"),
+                os("-mountpoint"),
+                mount.as_os_str().to_owned(),
+                image.as_os_str().to_owned(),
+            ];
+            run("hdiutil", &args, "attach image")?
+        }
+        MacosImageFormat::Asif => {
+            let args = asif_attach_args(image, mount);
+            run("diskutil", &args, "attach ASIF image")?
+        }
+    };
     if !is_mounted(mount) {
         return fail(format!(
             "attached {} but nothing is mounted at {}: {}",
@@ -159,14 +298,10 @@ fn detach(mount: &Path, force: bool) -> Res<()> {
     if !is_mounted(mount) {
         return Ok(());
     }
-    let mut args = vec![os("detach")];
-    if force {
-        args.push(os("-force"));
-    }
-    args.push(mount.as_os_str().to_owned());
-    run("hdiutil", &args, &format!("detach {}", mount.display()))?;
+    let args = eject_args(mount, force);
+    run("diskutil", &args, &format!("eject {}", mount.display()))?;
     if is_mounted(mount) {
-        return fail(format!("still mounted after detach: {}", mount.display()));
+        return fail(format!("still mounted after eject: {}", mount.display()));
     }
     Ok(())
 }
@@ -255,14 +390,24 @@ impl Backend for MacBackend {
         if mount.exists() {
             fs::remove_dir_all(&mount).map_err(|e| format!("remove {}: {e}", mount.display()))?;
         }
-        let image = golden_image(repo, generation);
-        let previous = generation > 1 && !fresh && golden_image(repo, generation - 1).is_file();
-        let derived = previous && generation > 1;
-        if derived {
-            clone_image_file(&golden_image(repo, generation - 1), &image)?;
+        let previous_image = if generation > 1 && !fresh {
+            existing_image_in(&repo.golden_gen_dir(generation - 1))
+        } else {
+            None
+        };
+        let format = match &previous_image {
+            Some(previous) => image_format_of(previous)?,
+            None => choose_image_format()?,
+        };
+        let image = repo.golden_gen_dir(generation).join(format.file_name());
+        if let Some(previous) = &previous_image {
+            clone_image_file(previous, &image)?;
+        } else if format == MacosImageFormat::Asif {
+            create_asif_image(&image, &config.image_size)?;
         } else {
             create_sparse_image(&image, &config.image_size)?;
         }
+        let derived = previous_image.is_some();
         attach(&image, &mount)?;
         write_never_index(&mount)?;
         Ok(GoldenStart {
@@ -313,10 +458,9 @@ impl Backend for MacBackend {
         name: &str,
         _target_mount: &Path,
     ) -> Res<()> {
-        clone_image_file(
-            &golden_image(repo, golden_generation),
-            &clone_image(repo, name),
-        )
+        let source = golden_image(repo, golden_generation);
+        let target = sibling_image_path(&repo.clone_dir(name), &source);
+        clone_image_file(&source, &target)
     }
 
     fn clone_activate(&self, repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
@@ -390,10 +534,9 @@ impl Backend for MacBackend {
             ));
         }
         flush_mount(source_mount)?;
-        clone_image_file(
-            &clone_image(repo, source_name),
-            &clone_image(repo, target_name),
-        )
+        let source_image = clone_image(repo, source_name);
+        let target_image = sibling_image_path(&repo.clone_dir(target_name), &source_image);
+        clone_image_file(&source_image, &target_image)
     }
 
     fn pool_create(
@@ -404,8 +547,9 @@ impl Backend for MacBackend {
         slot_mount: &Path,
     ) -> Res<()> {
         assert!(slot >= 1);
-        let image = pool_image(repo, slot);
-        clone_image_file(&golden_image(repo, golden.generation), &image)?;
+        let source = golden_image(repo, golden.generation);
+        let image = sibling_image_path(&repo.pool_slot_dir(slot), &source);
+        clone_image_file(&source, &image)?;
         attach(&image, slot_mount)?;
         write_never_index(slot_mount)
     }
@@ -416,7 +560,7 @@ impl Backend for MacBackend {
 
     fn pool_claim(&self, repo: &Repo, slot: u32, name: &str, target_mount: &Path) -> Res<bool> {
         let slot_image = pool_image(repo, slot);
-        let target_image = clone_image(repo, name);
+        let target_image = sibling_image_path(&repo.clone_dir(name), &slot_image);
         if let Err(e) = fs::rename(&slot_image, &target_image) {
             return fail(format!("claim pool image: {e}"));
         }
@@ -448,7 +592,9 @@ impl Backend for MacBackend {
             return fail(format!("clone `{name}` is not mounted"));
         }
         flush_mount(clone_mount)?;
-        clone_image_file(&clone_image(repo, name), &checkpoint_dir.join(IMAGE_FILE))
+        let source = clone_image(repo, name);
+        let target = sibling_image_path(checkpoint_dir, &source);
+        clone_image_file(&source, &target)
     }
 
     fn checkpoint_restore(
@@ -460,11 +606,9 @@ impl Backend for MacBackend {
         _id: &str,
         force: bool,
     ) -> Res<()> {
-        let live = clone_image(repo, name);
-        let saved = checkpoint_dir.join(IMAGE_FILE);
-        if !saved.is_file() {
-            return fail(format!("checkpoint image is missing: {}", saved.display()));
-        }
+        let saved = existing_image_in(checkpoint_dir)
+            .ok_or_else(|| format!("checkpoint image is missing: {}", checkpoint_dir.display()))?;
+        let live = sibling_image_path(&repo.clone_dir(name), &saved);
         if is_mounted(clone_mount) {
             detach(clone_mount, force)?;
         }
@@ -491,12 +635,16 @@ impl Backend for MacBackend {
         checkpoint_dir: &Path,
         _id: &str,
     ) -> Res<()> {
-        let image = checkpoint_dir.join(IMAGE_FILE);
-        match fs::remove_file(&image) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => fail(format!("remove {}: {e}", image.display())),
+        assert!(checkpoint_dir.is_absolute());
+        for format in [MacosImageFormat::Asif, MacosImageFormat::Sparse] {
+            let image = checkpoint_dir.join(format.file_name());
+            match fs::remove_file(&image) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return fail(format!("remove {}: {e}", image.display())),
+            }
         }
+        Ok(())
     }
 
     fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
@@ -534,5 +682,91 @@ impl Backend for MacBackend {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn macos_image_command_arguments_are_stable() {
+        let image = Path::new("/tmp/repo/image.asif");
+        let mount = Path::new("/tmp/repo/mnt");
+        assert_eq!(
+            strings(&asif_create_args(image, "300G")),
+            vec![
+                "image",
+                "create",
+                "blank",
+                "--fs",
+                "APFS",
+                "--format",
+                "ASIF",
+                "--size",
+                "300G",
+                "--volumeName",
+                "supertree",
+                "/tmp/repo/image.asif",
+            ]
+        );
+        assert_eq!(
+            strings(&asif_attach_args(image, mount)),
+            vec![
+                "image",
+                "attach",
+                "--nobrowse",
+                "--mountPoint",
+                "/tmp/repo/mnt",
+                "/tmp/repo/image.asif",
+            ]
+        );
+        assert_eq!(
+            strings(&eject_args(mount, false)),
+            vec!["eject", "/tmp/repo/mnt"]
+        );
+        assert_eq!(
+            strings(&eject_args(mount, true)),
+            vec!["eject", "force", "/tmp/repo/mnt"]
+        );
+    }
+
+    #[test]
+    fn image_helpers_track_asif_and_sparse_names() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "supertree-macos-image-{}-{nanos}",
+            std::process::id()
+        ));
+        let asif_dir = root.join("asif");
+        let sparse_dir = root.join("sparse");
+        let empty_dir = root.join("empty");
+        fs::create_dir_all(&asif_dir).unwrap();
+        fs::create_dir_all(&sparse_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+        let asif = asif_dir.join("image.asif");
+        let sparse = sparse_dir.join("image.sparseimage");
+        fs::write(&asif, b"asif").unwrap();
+        fs::write(&sparse, b"sparse").unwrap();
+        assert_eq!(existing_image_in(&asif_dir), Some(asif.clone()));
+        assert_eq!(existing_image_in(&sparse_dir), Some(sparse.clone()));
+        assert_eq!(existing_image_in(&empty_dir), None);
+        assert_eq!(image_path(&empty_dir), empty_dir.join("image.sparseimage"));
+        assert_eq!(image_format_of(&asif).unwrap(), MacosImageFormat::Asif);
+        assert_eq!(image_format_of(&sparse).unwrap(), MacosImageFormat::Sparse);
+        assert_eq!(
+            sibling_image_path(&empty_dir, &asif),
+            empty_dir.join("image.asif")
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 }
