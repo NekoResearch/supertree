@@ -72,4 +72,31 @@ pub trait Backend {
     fn pool_cleanup(&self, repo: &Repo, slot: u32, slot_mount: &Path) -> Res<()>;
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()>;
     fn clone_bytes(&self, repo: &Repo, name: &str, mount: &Path) -> u64;
+
+    fn checkpoint_create(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()>;
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        id: &str,
+        force: bool,
+    ) -> Res<()>;
+    fn checkpoint_delete(
+        &self,
+        repo: &Repo,
+        name: &str,
+        checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()>;
+    fn checkpoint_cleanup_clone(&self, repo: &Repo, name: &str) -> Res<()>;
+    fn checkpoint_cleanup_all(&self, repo: &Repo) -> Res<()>;
 }

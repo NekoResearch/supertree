@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.5)
+## Layered architecture (0.6)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -114,6 +114,39 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.6
+
+- Checkpoints and rewind. `checkpoints.rs` stores per-clone `CheckpointMeta` (id, label,
+  created_at, branch, head) plus copies of the live Git admin `HEAD` and `index` under
+  `state/clones/<name>/checkpoints/<id>/`. Backend trait methods:
+  `checkpoint_create`, `checkpoint_restore`, `checkpoint_delete`,
+  `checkpoint_cleanup_clone`, `checkpoint_cleanup_all`.
+  - macOS: flush mounted volume with `F_FULLFSYNC`, clonefile live image into checkpoint
+    storage; restore detaches, swaps image via clonefile with aside rollback, reattaches.
+  - Linux btrfs: subvolume snapshot at `<clone_root>/.supertree-checkpoints/<name>/<id>`;
+    restore renames live subvolume aside, snapshots checkpoint to live path, deletes old
+    with warning on cleanup failure; delete/cleanup remove hidden subvolumes and rewind
+    strays.
+  - Linux directory fallback and Sim: copy tree into checkpoint dir; restore moves live
+    tree aside, copies checkpoint tree back top-level, removes old; delete removes tree.
+- Core `rewind` validates clone mount, admin registration, branch match, snapshots old
+  admin HEAD/index, updates checkpoint admin HEAD/index and branch ref atomically, calls
+  backend restore, and rolls back ref/admin on any failure. Rewind refuses detached HEAD
+  or branch switched since checkpoint. Branch ref moves back or forward to checkpoint
+  head with old-value compare. Checkpoints remain reusable after rewind. After writing the
+  restored index, rewind sets its file mtime to a nonzero old timestamp so Git treats
+  entries as racily clean and rehashes content on next status; this fixes a real mac
+  checkpoint bug where same-size, same-second writes were treated as clean because the
+  restored image preserved seconds/inode/dev and Git trusted stale stat data.
+- `rm` refuses while a clone has checkpoints unless `--force`; `--force` deletes all
+  checkpoints first. `deinit` calls backend checkpoint cleanup; `gc` stale-clone cleanup
+  removes per-clone checkpoint storage.
+- Limits: max 64 checkpoints per clone, label at most 256 bytes.
+- Tests: Sim property roundtrip including dirty files, ignored files, commits, reuse,
+  restore-failure rollback, branch mismatch, drop failure, and racy index mtime assertion;
+  real CLI e2e on macOS and Linux btrfs (including dirty same-size snapshot rewind); Linux
+  directory fallback e2e includes checkpoint/rewind.
 
 ## Added in 0.5
 
@@ -248,6 +281,7 @@ not benchmarked yet, only verified functionally.
 | Clone name | 64 bytes max, ASCII alphanumeric plus `.`, `_`, `-`, no leading `.` |
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes |
+| Checkpoints | 64 max per clone, label 256 bytes max |
 | Trash keep days | 0 to 3650, default 7, 0 keeps forever |
 | Subprocess timeout | default 120 s, override 1 to 3600 s, output cap 8 MiB per stream |
 | Stale pool slot age | 600 s for claiming markers and incomplete slot folders |
@@ -272,6 +306,10 @@ not benchmarked yet, only verified functionally.
   registered; a failed relocate is covered by a property test.
 - Restore validates target paths, branch state, admin and clone storage before moving;
   failures roll back admin, state, and recreated branch.
+- Checkpoint creation cleans partial metadata/storage on failure. Rewind snapshots old
+  admin HEAD/index and branch head, rolls back ref/admin if backend restore fails, and
+  backend restores roll back storage swaps on failure. Checkpoint deletion leaves metadata
+  deleted only after backend storage deletion succeeds.
 - Busy macOS volumes leave trash entries for `gc`; trash empty surfaces errors for entries
   that could not be purged.
 - Reboot detaches macOS clone volumes and the Linux btrfs volume. `ls` shows clones
@@ -281,7 +319,6 @@ not benchmarked yet, only verified functionally.
 
 ## Roadmap
 
-- Checkpoints and rewind.
 - Linux XFS/btrfs reflink copy fallback (unprivileged CoW without btrfs mounts).
 - macOS 26 ASIF attach path once testable.
 - Scheduled background service for auto-refresh and trash expiry (currently explicit `gc`).

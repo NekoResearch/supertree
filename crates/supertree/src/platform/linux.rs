@@ -8,7 +8,7 @@ use std::process::Command;
 use supertree_core::backend::{Backend, GoldenStart};
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
-use supertree_core::util::{Res, command_timeout, fail, run_command};
+use supertree_core::util::{Res, command_timeout, fail, now_id, run_command};
 
 const IMAGE_FILE: &str = "pool.btrfs";
 const GOLDEN_DIR: &str = ".supertree-golden";
@@ -195,6 +195,35 @@ fn golden_parent(repo: &Repo) -> PathBuf {
 fn golden_subvolume(repo: &Repo, generation: u32) -> PathBuf {
     assert!(generation >= 1);
     golden_parent(repo).join(format!("gen-{generation}"))
+}
+
+fn checkpoint_parent(repo: &Repo, name: &str) -> PathBuf {
+    assert!(!name.is_empty());
+    repo.clone_root.join(".supertree-checkpoints").join(name)
+}
+
+fn checkpoint_subvolume(repo: &Repo, name: &str, id: &str) -> PathBuf {
+    assert!(!id.is_empty());
+    checkpoint_parent(repo, name).join(id)
+}
+
+fn cleanup_rewind_strays(repo: &Repo) -> Res<()> {
+    let entries = match fs::read_dir(&repo.clone_root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return fail(format!("read {}: {e}", repo.clone_root.display())),
+    };
+    let mut paths = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".supertree-rewind-") {
+            paths.push(entry.path());
+        }
+    }
+    for path in paths {
+        subvolume_delete(&path)?;
+    }
+    Ok(())
 }
 
 fn pool_mount_path(repo: &Repo, slot: u32) -> PathBuf {
@@ -703,6 +732,129 @@ impl Backend for BtrfsBackend {
         tree_bytes(mount)
     }
 
+    fn checkpoint_create(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        _checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()> {
+        self.ensure_volume(repo)?;
+        if !clone_mount.is_dir() {
+            return fail(format!("clone `{name}` storage is missing"));
+        }
+        let parent = checkpoint_parent(repo, name);
+        fs::create_dir_all(&parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        let dest = checkpoint_subvolume(repo, name, id);
+        if dest.exists() {
+            subvolume_delete(&dest)?;
+        }
+        subvolume_snapshot(clone_mount, &dest)
+    }
+
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        _checkpoint_dir: &Path,
+        id: &str,
+        _force: bool,
+    ) -> Res<()> {
+        self.ensure_volume(repo)?;
+        let checkpoint = checkpoint_subvolume(repo, name, id);
+        if !checkpoint.is_dir() {
+            return fail(format!(
+                "checkpoint storage is missing: {}",
+                checkpoint.display()
+            ));
+        }
+        if !clone_mount.is_dir() {
+            return fail(format!("clone `{name}` storage is missing"));
+        }
+        let aside = repo
+            .clone_root
+            .join(format!(".supertree-rewind-{}", now_id()));
+        fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
+        match subvolume_snapshot(&checkpoint, clone_mount) {
+            Ok(()) => {
+                if let Err(error) = subvolume_delete(&aside) {
+                    eprintln!(
+                        "supertree: warning: old clone state left at {}: {error}",
+                        aside.display()
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::rename(&aside, clone_mount);
+                Err(error)
+            }
+        }
+    }
+
+    fn checkpoint_delete(
+        &self,
+        repo: &Repo,
+        name: &str,
+        _checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()> {
+        if !self.volume_available(repo) {
+            return Ok(());
+        }
+        let parent = checkpoint_parent(repo, name);
+        let checkpoint = checkpoint_subvolume(repo, name, id);
+        if checkpoint.exists() {
+            subvolume_delete(&checkpoint)?;
+        }
+        let _ = fs::remove_dir(&parent);
+        let _ = fs::remove_dir(repo.clone_root.join(".supertree-checkpoints"));
+        Ok(())
+    }
+
+    fn checkpoint_cleanup_clone(&self, repo: &Repo, name: &str) -> Res<()> {
+        if !self.volume_available(repo) {
+            return Ok(());
+        }
+        let parent = checkpoint_parent(repo, name);
+        if let Ok(entries) = fs::read_dir(&parent) {
+            let mut paths = Vec::new();
+            for entry in entries.flatten() {
+                paths.push(entry.path());
+            }
+            for path in paths {
+                subvolume_delete(&path)?;
+            }
+        }
+        if parent.exists() {
+            fs::remove_dir(&parent).map_err(|e| format!("remove {}: {e}", parent.display()))?;
+        }
+        let _ = fs::remove_dir(repo.clone_root.join(".supertree-checkpoints"));
+        cleanup_rewind_strays(repo)
+    }
+
+    fn checkpoint_cleanup_all(&self, repo: &Repo) -> Res<()> {
+        if !self.volume_available(repo) {
+            return Ok(());
+        }
+        let root = repo.clone_root.join(".supertree-checkpoints");
+        if let Ok(entries) = fs::read_dir(&root) {
+            let mut names = Vec::new();
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+            for name in names {
+                self.checkpoint_cleanup_clone(repo, &name)?;
+            }
+        }
+        let _ = fs::remove_dir(&root);
+        cleanup_rewind_strays(repo)
+    }
+
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
         if !self.volume_available(repo) {
             return Ok(());
@@ -925,6 +1077,72 @@ impl Backend for DirBackend {
 
     fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
         tree_bytes(mount)
+    }
+
+    fn checkpoint_create(
+        &self,
+        _repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        if !clone_mount.is_dir() {
+            return fail(format!("clone `{name}` storage is missing"));
+        }
+        copy_tree(clone_mount, &checkpoint_dir.join("tree"))
+    }
+
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        _name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+        _force: bool,
+    ) -> Res<()> {
+        let saved = checkpoint_dir.join("tree");
+        if !saved.is_dir() {
+            return fail(format!("checkpoint tree is missing: {}", saved.display()));
+        }
+        if !clone_mount.is_dir() {
+            return fail(format!(
+                "clone storage is missing: {}",
+                clone_mount.display()
+            ));
+        }
+        let aside = repo.state_dir.join(format!(".rewind-{}", now_id()));
+        fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
+        match copy_tree(&saved, clone_mount) {
+            Ok(()) => {
+                let _ = remove_dir_if_exists(&aside);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = remove_dir_if_exists(clone_mount);
+                let _ = fs::rename(&aside, clone_mount);
+                Err(error)
+            }
+        }
+    }
+
+    fn checkpoint_delete(
+        &self,
+        _repo: &Repo,
+        _name: &str,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        remove_dir_if_exists(&checkpoint_dir.join("tree"))
+    }
+
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
+        Ok(())
+    }
+
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
+        Ok(())
     }
 }
 
@@ -1170,6 +1388,73 @@ impl Backend for LinuxBackend {
         match self.mode(repo) {
             Mode::Btrfs => self.btrfs.clone_bytes(repo, name, mount),
             Mode::Dir => self.dir.clone_bytes(repo, name, mount),
+        }
+    }
+
+    fn checkpoint_create(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()> {
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                self.btrfs
+                    .checkpoint_create(repo, name, clone_mount, checkpoint_dir, id)
+            }
+            Mode::Dir => self
+                .dir
+                .checkpoint_create(repo, name, clone_mount, checkpoint_dir, id),
+        }
+    }
+
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        id: &str,
+        force: bool,
+    ) -> Res<()> {
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                self.btrfs
+                    .checkpoint_restore(repo, name, clone_mount, checkpoint_dir, id, force)
+            }
+            Mode::Dir => {
+                self.dir
+                    .checkpoint_restore(repo, name, clone_mount, checkpoint_dir, id, force)
+            }
+        }
+    }
+
+    fn checkpoint_delete(
+        &self,
+        repo: &Repo,
+        name: &str,
+        checkpoint_dir: &Path,
+        id: &str,
+    ) -> Res<()> {
+        match self.mode(repo) {
+            Mode::Btrfs => self.btrfs.checkpoint_delete(repo, name, checkpoint_dir, id),
+            Mode::Dir => self.dir.checkpoint_delete(repo, name, checkpoint_dir, id),
+        }
+    }
+
+    fn checkpoint_cleanup_clone(&self, repo: &Repo, name: &str) -> Res<()> {
+        match self.mode(repo) {
+            Mode::Btrfs => self.btrfs.checkpoint_cleanup_clone(repo, name),
+            Mode::Dir => self.dir.checkpoint_cleanup_clone(repo, name),
+        }
+    }
+
+    fn checkpoint_cleanup_all(&self, repo: &Repo) -> Res<()> {
+        match self.mode(repo) {
+            Mode::Btrfs => self.btrfs.checkpoint_cleanup_all(repo),
+            Mode::Dir => self.dir.checkpoint_cleanup_all(repo),
         }
     }
 }

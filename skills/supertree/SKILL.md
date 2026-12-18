@@ -64,6 +64,10 @@ supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
+supertree checkpoint <clone> [--label <text>]
+supertree checkpoints <clone>
+supertree rewind <clone> <id> [--force]
+supertree checkpoint-drop <clone> <id>
 supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
                  [--copy <path>]... [--trash-keep-days <n>] [--full]
@@ -91,13 +95,18 @@ supertree deinit
 - `du`: per-clone storage usage and total (allocated image bytes on macOS, apparent
   worktree bytes on Linux).
 - `rm <name>`: removes a clean clone into retained trash. Refuses if the clone is
-  unmounted or has uncommitted changes unless `--force`. The worktree disappears
-  immediately; `--delete-branch` also deletes the branch with `git branch -d` and warns
-  if Git keeps it.
+  unmounted, has uncommitted changes, or has checkpoints unless `--force` (`--force` drops
+  checkpoints first). The worktree disappears immediately; `--delete-branch` also deletes
+  the branch with `git branch -d` and warns if Git keeps it.
 - `trash`: list retained removed clones with id, name, and path. `trash empty` purges all
   trash storage.
 - `restore <name|id>`: restore a trashed clone with its admin registration, branch (recreated
   if deleted), and any uncommitted changes. Use the id when names collide.
+- `checkpoint <clone> [--label <text>]` snapshots the clone's live files, ignored state,
+  index, branch, and head commit and prints an id. `checkpoints <clone>` lists them.
+  `rewind <clone> <id>` restores that state and moves the branch ref to the checkpoint
+  head; checkpoints stay reusable. `--force` force-detaches a busy macOS clone volume.
+  `checkpoint-drop <clone> <id>` frees a checkpoint.
 - `mount [name]`: reattach detached clones after a reboot. On Linux this mounts the
   per-repo btrfs image; on macOS it attaches the clone image.
 - `refresh`: derive the next golden generation from the previous storage, reset tracked
@@ -122,6 +131,10 @@ supertree deinit
 - Never run `git worktree remove` on a supertree clone. Clones are locked Git worktrees
   and their storage is managed by supertree; use `supertree rm`.
 - Never delete `.git/supertree`, `.supertree-pool-*`, or `.supertree-trash-*` by hand.
+- Before a risky operation in a clone, create a checkpoint with
+  `supertree checkpoint <clone> --label <why>` so it can be restored with `rewind`.
+  Rewind discards current clone state and moves the branch ref back to the checkpoint
+  head; do not rewind after switching the clone to another branch or detaching HEAD.
 - If `supertree new` fails because the branch exists, use `--existing` only when that
   branch is not active in another worktree, or choose a fresh branch name. Detached HEAD
   clones are not supported.
@@ -184,5 +197,7 @@ supertree deinit
 - Trash expires only when `supertree gc` runs; run `supertree trash empty` for immediate
   cleanup.
 - No submodule/LFS handling beyond what `git worktree add` and warm commands do.
-- No checkpoints, TUI, desktop app, or agent harness setup beyond this skill.
+- Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
+  on the same branch.
+- No TUI, desktop app, or agent harness setup beyond this skill.
 - A crash during `new` can leave partial state requiring manual cleanup.

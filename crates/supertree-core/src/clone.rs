@@ -635,6 +635,7 @@ pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
             let mount = repo.clone_mount(&name);
             let _ = git::drop_admin(&repo.common_dir, &repo.admin_name(&name), &wt);
             let _ = backend.clone_abort(repo, &name, &mount, true);
+            let _ = backend.checkpoint_cleanup_clone(repo, &name);
             let _ = fs::remove_dir_all(&state_clone);
             cleaned += 1;
         }
@@ -674,6 +675,7 @@ pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
             if ours {
                 fs::remove_dir_all(&admin)
                     .map_err(|e| format!("remove {}: {e}", admin.display()))?;
+                let _ = backend.checkpoint_cleanup_clone(repo, clone_name);
                 cleaned += 1;
             }
         }

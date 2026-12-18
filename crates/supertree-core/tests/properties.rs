@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use supertree_core::backend::{Backend, GoldenStart};
+use supertree_core::checkpoints;
 use supertree_core::clone;
 use supertree_core::gc;
 use supertree_core::git;
@@ -166,6 +167,7 @@ struct SimBackend {
     fail_golden_begin: Cell<bool>,
     volume_mounted: Cell<bool>,
     settle_calls: Cell<u32>,
+    fail_checkpoint_restore: Cell<bool>,
 }
 
 impl SimBackend {
@@ -177,6 +179,7 @@ impl SimBackend {
             fail_golden_begin: Cell::new(false),
             volume_mounted: Cell::new(true),
             settle_calls: Cell::new(0),
+            fail_checkpoint_restore: Cell::new(false),
         }
     }
 }
@@ -421,6 +424,74 @@ impl Backend for SimBackend {
 
     fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
         tree_bytes(mount)
+    }
+
+    fn checkpoint_create(
+        &self,
+        _repo: &Repo,
+        _name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        if !clone_mount.is_dir() {
+            return fail("sim clone mount missing for checkpoint");
+        }
+        copy_tree(clone_mount, &checkpoint_dir.join("tree"))
+    }
+
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        _name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+        _force: bool,
+    ) -> Res<()> {
+        if self.fail_checkpoint_restore.replace(false) {
+            return fail("simulated checkpoint restore failure");
+        }
+        let saved = checkpoint_dir.join("tree");
+        if !saved.is_dir() {
+            return fail("sim checkpoint tree missing");
+        }
+        if !clone_mount.is_dir() {
+            return fail("sim clone mount missing");
+        }
+        let aside = repo
+            .state_dir
+            .join(format!(".sim-rewind-{}", supertree_core::util::now_id()));
+        fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
+        match copy_tree(&saved, clone_mount) {
+            Ok(()) => {
+                let _ = remove_dir_if_exists(&aside);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = remove_dir_if_exists(clone_mount);
+                let _ = fs::rename(&aside, clone_mount);
+                Err(error)
+            }
+        }
+    }
+
+    fn checkpoint_delete(
+        &self,
+        _repo: &Repo,
+        _name: &str,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        remove_dir_if_exists(&checkpoint_dir.join("tree"))
+    }
+
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
+        Ok(())
+    }
+
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
+        Ok(())
     }
 
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
@@ -1622,6 +1693,101 @@ fn incremental_refresh_skips_only_unchanged_watched_steps() {
         "1"
     );
     trash::remove(&repo, &backend, &tasks, "clean", false, true).unwrap();
+    trash::empty(&repo, &backend).unwrap();
+    golden::deinit(&repo, &backend).unwrap();
+}
+
+#[test]
+fn checkpoint_rewind_roundtrip_and_rollback() {
+    let root = TempRoot::new("checkpoint");
+    let repo = init_repo(&root);
+    let backend = SimBackend::new();
+    let tasks = SimTasks;
+    init_sim(&repo, 1);
+    let wt = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
+    let c1 = git::head_commit(&wt).unwrap();
+    fs::write(wt.join("src/a.txt"), "snap1\n").unwrap();
+    fs::write(wt.join("node_modules/state.txt"), "one\n").unwrap();
+    let cp1 = checkpoints::create(&repo, &backend, "b1", Some("first")).unwrap();
+    assert_eq!(cp1.label, "first");
+    assert_eq!(cp1.head, c1);
+    assert_eq!(checkpoints::list(&repo, "b1").unwrap().len(), 1);
+
+    assert!(git::run(&wt, &["add", "-A"]).is_ok());
+    assert!(git::run(&wt, &["commit", "-qm", "c2"]).is_ok());
+    let c2 = git::head_commit(&wt).unwrap();
+    assert_ne!(c1, c2);
+    fs::write(wt.join("src/a.txt"), "snap2\n").unwrap();
+    fs::write(wt.join("node_modules/state.txt"), "two\n").unwrap();
+    let cp2 = checkpoints::create(&repo, &backend, "b1", None).unwrap();
+    assert_eq!(cp2.label, "-");
+    assert_eq!(cp2.head, c2);
+
+    fs::write(wt.join("src/a.txt"), "after\n").unwrap();
+    fs::write(wt.join("node_modules/state.txt"), "after\n").unwrap();
+    checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap();
+    assert_eq!(git::head_commit(&wt).unwrap(), c1);
+    assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap1\n");
+    assert_eq!(
+        fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(),
+        "one\n"
+    );
+    let index_meta = fs::metadata(repo.admin_dir(&repo.admin_name("b1")).join("index")).unwrap();
+    assert!(
+        index_meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            <= 1,
+        "rewind must mark the restored index racy for content recheck"
+    );
+    assert!(!git::status_porcelain(&wt).unwrap().trim().is_empty());
+    assert_admin_matches(&repo, "b1");
+
+    checkpoints::rewind(&repo, &backend, "b1", &cp2.id, false).unwrap();
+    assert_eq!(git::head_commit(&wt).unwrap(), c2);
+    assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap2\n");
+    assert_eq!(
+        fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(),
+        "two\n"
+    );
+    assert!(!git::status_porcelain(&wt).unwrap().trim().is_empty());
+    assert_admin_matches(&repo, "b1");
+
+    fs::write(wt.join("src/a.txt"), "live-before-failure\n").unwrap();
+    backend.fail_checkpoint_restore.set(true);
+    let error = checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap_err();
+    assert!(error.contains("simulated checkpoint restore failure"));
+    assert_eq!(git::head_commit(&wt).unwrap(), c2);
+    assert_eq!(
+        fs::read_to_string(wt.join("src/a.txt")).unwrap(),
+        "live-before-failure\n"
+    );
+    assert_admin_matches(&repo, "b1");
+
+    checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap();
+    assert_eq!(git::head_commit(&wt).unwrap(), c1);
+
+    assert!(git::run(&wt, &["switch", "-q", "-c", "other-branch"]).is_ok());
+    let mismatch = checkpoints::rewind(&repo, &backend, "b1", &cp2.id, false).unwrap_err();
+    assert!(mismatch.contains("switch back"));
+    assert_eq!(git::current_branch(&wt).unwrap(), "other-branch");
+    assert!(git::run(&wt, &["switch", "-q", "b1"]).is_ok());
+    checkpoints::rewind(&repo, &backend, "b1", &cp2.id, false).unwrap();
+
+    checkpoints::drop_checkpoint(&repo, &backend, "b1", &cp1.id).unwrap();
+    assert_eq!(checkpoints::list(&repo, "b1").unwrap().len(), 1);
+    assert!(checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).is_err());
+
+    let refused = trash::remove(&repo, &backend, &tasks, "b1", false, false).unwrap_err();
+    assert!(refused.contains("checkpoint"));
+    trash::remove(&repo, &backend, &tasks, "b1", true, true).unwrap();
+    assert!(checkpoints::list(&repo, "b1").unwrap().is_empty());
+    assert!(trash::restore(&repo, &backend, "b1").is_ok());
+    assert!(checkpoints::list(&repo, "b1").unwrap().is_empty());
+    trash::remove(&repo, &backend, &tasks, "b1", true, true).unwrap();
     trash::empty(&repo, &backend).unwrap();
     golden::deinit(&repo, &backend).unwrap();
 }

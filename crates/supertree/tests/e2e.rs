@@ -701,6 +701,34 @@ fn directory_fallback_backend_lifecycle() {
     );
     let du = supertree_ok_with_env(&repo, &["du"], &envs);
     assert!(du.contains("first"));
+    fs::write(first.join("src/a.txt"), "dir-snap\n").unwrap();
+    let cp = supertree_ok_with_env(&repo, &["checkpoint", "first"], &envs);
+    assert!(supertree_ok_with_env(&repo, &["checkpoints", "first"], &envs).contains(&cp));
+    fs::write(first.join("src/a.txt"), "dir-after\n").unwrap();
+    assert!(
+        supertree_with_env(&repo, &["rewind", "first", &cp], &envs)
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(first.join("src/a.txt")).unwrap(),
+        "dir-snap\n"
+    );
+    assert!(
+        supertree_with_env(&repo, &["checkpoint-drop", "first", &cp], &envs)
+            .status
+            .success()
+    );
+    assert!(
+        supertree_with_env(&repo, &["rm", "first", "--force", "--delete-branch"], &envs)
+            .status
+            .success()
+    );
+    assert!(
+        supertree_with_env(&repo, &["trash", "empty"], &envs)
+            .status
+            .success()
+    );
     fs::write(repo.join("src/a.txt"), "v2\n").unwrap();
     assert!(git(&repo, &["add", "-A"]).status.success());
     assert!(git(&repo, &["commit", "-qm", "c2"]).status.success());
@@ -727,7 +755,7 @@ fn directory_fallback_backend_lifecycle() {
     );
     let restored = PathBuf::from(supertree_ok_with_env(&repo, &["restore", "fork1"], &envs));
     assert_eq!(restored, fork);
-    for name in ["first", "second", "fork1"] {
+    for name in ["second", "fork1"] {
         assert!(
             supertree_with_env(&repo, &["rm", name, "--force", "--delete-branch"], &envs)
                 .status
@@ -745,4 +773,75 @@ fn directory_fallback_backend_lifecycle() {
             .success()
     );
     assert!(!repo.join(".git/supertree").exists());
+}
+
+#[test]
+fn checkpoint_and_rewind_cli() {
+    let sandbox = Sandbox::new("checkpoint");
+    let repo = make_repo(&sandbox);
+    let init = supertree(
+        &repo,
+        &["init", "--size", "2g", "--pool", "1", "--warm", WARM],
+    );
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let wt = PathBuf::from(supertree_ok(&repo, &["new", "b1"]));
+    let c1 = git_ok(&wt, &["rev-parse", "HEAD"]);
+    fs::write(wt.join("src/a.txt"), "snap1\n").unwrap();
+    let id1 = supertree_ok(&repo, &["checkpoint", "b1", "--label", "first"]);
+    assert!(id1.len() >= 8);
+    let listed = supertree_ok(&repo, &["checkpoints", "b1"]);
+    assert!(listed.contains(&id1));
+    assert!(listed.contains("first"));
+
+    assert!(git(&wt, &["add", "-A"]).status.success());
+    assert!(git(&wt, &["commit", "-qm", "c2"]).status.success());
+    let c2 = git_ok(&wt, &["rev-parse", "HEAD"]);
+    assert_ne!(c1, c2);
+    fs::write(wt.join("src/a.txt"), "snap2\n").unwrap();
+    let id2 = supertree_ok(&repo, &["checkpoint", "b1"]);
+    assert_ne!(id1, id2);
+
+    fs::write(wt.join("src/a.txt"), "after\n").unwrap();
+    let rewind1 = supertree(&repo, &["rewind", "b1", &id1]);
+    assert!(
+        rewind1.status.success(),
+        "rewind1 failed: {}",
+        String::from_utf8_lossy(&rewind1.stderr)
+    );
+    assert_eq!(git_ok(&wt, &["rev-parse", "HEAD"]), c1);
+    assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap1\n");
+    assert!(git_ok(&wt, &["status", "--porcelain"]).contains("src/a.txt"));
+    assert_eq!(
+        fs::read_to_string(wt.join("node_modules/x.js")).unwrap(),
+        "installed\n"
+    );
+
+    assert!(supertree(&repo, &["rewind", "b1", &id2]).status.success());
+    assert_eq!(git_ok(&wt, &["rev-parse", "HEAD"]), c2);
+    assert_eq!(git_ok(&wt, &["log", "-1", "--format=%s"]), "c2");
+    assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap2\n");
+    let st = git_ok(&wt, &["status", "--porcelain"]);
+    let head_content = git_ok(&wt, &["show", "HEAD:src/a.txt"]);
+    assert!(
+        st.contains("src/a.txt"),
+        "status was {st:?}; head={head_content:?}"
+    );
+
+    assert!(supertree(&repo, &["rewind", "b1", &id1]).status.success());
+    assert_eq!(git_ok(&wt, &["rev-parse", "HEAD"]), c1);
+    assert!(
+        supertree(&repo, &["checkpoint-drop", "b1", &id1])
+            .status
+            .success()
+    );
+    assert!(!supertree(&repo, &["rewind", "b1", &id1]).status.success());
+
+    let removed = supertree(&repo, &["rm", "b1", "--force", "--delete-branch"]);
+    assert!(removed.status.success());
+    assert!(supertree(&repo, &["trash", "empty"]).status.success());
+    assert!(supertree(&repo, &["deinit"]).status.success());
 }

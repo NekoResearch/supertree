@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use supertree_core::checkpoints;
 use supertree_core::clone;
 use supertree_core::gc;
 use supertree_core::golden;
@@ -62,7 +63,7 @@ fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
 
 fn usage() -> String {
     let mut out = String::new();
-    out.push_str("supertree 0.5.0: instant copy-on-write git worktrees\n\n");
+    out.push_str("supertree 0.6.0: instant copy-on-write git worktrees\n\n");
     out.push_str("USAGE\n");
     out.push_str("  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
@@ -74,6 +75,10 @@ fn usage() -> String {
     out.push_str("  supertree rm <name> [--force] [--delete-branch]\n");
     out.push_str("  supertree trash [empty]\n");
     out.push_str("  supertree restore <name|id>\n");
+    out.push_str("  supertree checkpoint <clone> [--label <text>]\n");
+    out.push_str("  supertree checkpoints <clone>\n");
+    out.push_str("  supertree rewind <clone> <id> [--force]\n");
+    out.push_str("  supertree checkpoint-drop <clone> <id>\n");
     out.push_str("  supertree mount [name]\n");
     out.push_str("  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n");
     out.push_str("                    [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n");
@@ -149,6 +154,10 @@ fn dispatch(args: &[String]) -> Res<()> {
         }
         "trash" => cmd_trash(rest),
         "restore" => cmd_restore(rest),
+        "checkpoint" => cmd_checkpoint(rest),
+        "checkpoints" => cmd_checkpoints(rest),
+        "rewind" => cmd_rewind(rest),
+        "checkpoint-drop" => cmd_checkpoint_drop(rest),
         "deinit" => {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
@@ -315,6 +324,77 @@ fn cmd_restore(args: &[String]) -> Res<()> {
     let path = trash::restore(&repo, backend.as_ref(), &args[0])?;
     println!("{}", path.display());
     Ok(())
+}
+
+fn cmd_checkpoint(args: &[String]) -> Res<()> {
+    let mut name: Option<String> = None;
+    let mut label: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let flag = arg.split('=').next().unwrap_or(arg);
+        match flag {
+            "--label" => label = Some(take_value(args, &mut index, flag)?.to_string()),
+            _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
+            _ if name.is_none() => name = Some(arg.clone()),
+            _ => return fail(format!("unexpected argument `{arg}`")),
+        }
+        index += 1;
+    }
+    let Some(name) = name else {
+        return fail("usage: supertree checkpoint <clone> [--label <text>]");
+    };
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    let meta = checkpoints::create(&repo, backend.as_ref(), &name, label.as_deref())?;
+    println!("{}", meta.id);
+    Ok(())
+}
+
+fn cmd_checkpoints(args: &[String]) -> Res<()> {
+    if args.len() != 1 || args[0].starts_with('-') {
+        return fail("usage: supertree checkpoints <clone>");
+    }
+    let repo = Repo::discover()?;
+    let items = checkpoints::list(&repo, &args[0])?;
+    println!("{:<24}  {:<12}  LABEL", "ID", "CREATED");
+    for meta in items {
+        println!("{:<24}  {:<12}  {}", meta.id, meta.created_at, meta.label);
+    }
+    Ok(())
+}
+
+fn cmd_rewind(args: &[String]) -> Res<()> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut force = false;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            _ if arg.starts_with('-') => return fail(format!("unknown option `{arg}`")),
+            _ => positional.push(arg.clone()),
+        }
+    }
+    if positional.len() != 2 {
+        return fail("usage: supertree rewind <clone> <id> [--force]");
+    }
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    checkpoints::rewind(
+        &repo,
+        backend.as_ref(),
+        &positional[0],
+        &positional[1],
+        force,
+    )
+}
+
+fn cmd_checkpoint_drop(args: &[String]) -> Res<()> {
+    if args.len() != 2 || args[0].starts_with('-') || args[1].starts_with('-') {
+        return fail("usage: supertree checkpoint-drop <clone> <id>");
+    }
+    let repo = Repo::discover()?;
+    let backend = platform::backend();
+    checkpoints::drop_checkpoint(&repo, backend.as_ref(), &args[0], &args[1])
 }
 
 fn cmd_mount(args: &[String]) -> Res<()> {

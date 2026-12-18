@@ -29,6 +29,15 @@ pub fn remove(
         .map_err(|_| format!("no clone named `{name}`"))?;
     let wt = PathBuf::from(&meta.path);
     let mount = PathBuf::from(&meta.mount);
+    let checkpoint_count = crate::checkpoints::list(repo, name)?.len();
+    if checkpoint_count > 0 && !force {
+        return fail(format!(
+            "clone `{name}` has {checkpoint_count} checkpoint(s); drop them with `supertree checkpoint-drop {name} <id>` or pass --force"
+        ));
+    }
+    if checkpoint_count > 0 {
+        crate::checkpoints::delete_all(repo, backend, name)?;
+    }
     check_removable(repo, backend, &wt, &mount, name, force)?;
     let admin_name = repo.admin_name(name);
     let admin_dir = repo.admin_dir(&admin_name);

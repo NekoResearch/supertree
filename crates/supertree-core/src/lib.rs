@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod checkpoints;
 pub mod clone;
 pub mod gc;
 pub mod git;

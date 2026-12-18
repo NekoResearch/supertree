@@ -165,6 +165,41 @@ pub fn worktree_branches(main_root: &Path) -> Res<Vec<String>> {
     Ok(branches)
 }
 
+pub fn current_branch(wt: &Path) -> Res<String> {
+    assert!(wt.is_absolute());
+    let out = run(wt, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let branch = out.trim().to_string();
+    if branch.is_empty() {
+        return fail("HEAD is detached");
+    }
+    Ok(branch)
+}
+
+pub fn update_branch_ref(
+    main_root: &Path,
+    branch: &str,
+    new_commit: &str,
+    old_commit: &str,
+) -> Res<()> {
+    assert!(main_root.is_absolute());
+    assert!(!branch.is_empty());
+    validate_commit(new_commit)?;
+    validate_commit(old_commit)?;
+    let refname = format!("refs/heads/{branch}");
+    let output = git_output(
+        main_root,
+        &["update-ref", &refname, new_commit, old_commit],
+        "git update-ref",
+    )?;
+    if output.status.success() {
+        return Ok(());
+    }
+    fail(format!(
+        "move branch `{branch}`: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
+}
+
 pub fn delete_branch(main_root: &Path, branch: &str) -> Res<()> {
     assert!(main_root.is_absolute());
     assert!(!branch.is_empty());

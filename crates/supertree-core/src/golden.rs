@@ -187,6 +187,7 @@ pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
     }
     pool::remove_all(repo, backend)?;
     backend.golden_cleanup_all(repo)?;
+    backend.checkpoint_cleanup_all(repo)?;
     let roots = [repo.state_dir.as_path(), repo.clone_root.as_path()];
     git::drop_registrations_under(&repo.common_dir, &roots)?;
     backend.teardown_volume(repo)?;

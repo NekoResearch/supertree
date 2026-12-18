@@ -10,7 +10,7 @@ use std::process::Command;
 use supertree_core::backend::{Backend, GoldenStart};
 use supertree_core::model::{Config, GoldenMeta};
 use supertree_core::repo::Repo;
-use supertree_core::util::{Res, command_timeout, fail, run_command};
+use supertree_core::util::{Res, command_timeout, fail, now_id, run_command};
 
 const IMAGE_FILE: &str = "image.sparseimage";
 const POOL_PREFIX: &str = ".supertree-pool-";
@@ -434,6 +434,77 @@ impl Backend for MacBackend {
 
     fn pool_cleanup(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
         detach_and_clear(slot_mount, true)
+    }
+
+    fn checkpoint_create(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        if !is_mounted(clone_mount) {
+            return fail(format!("clone `{name}` is not mounted"));
+        }
+        flush_mount(clone_mount)?;
+        clone_image_file(&clone_image(repo, name), &checkpoint_dir.join(IMAGE_FILE))
+    }
+
+    fn checkpoint_restore(
+        &self,
+        repo: &Repo,
+        name: &str,
+        clone_mount: &Path,
+        checkpoint_dir: &Path,
+        _id: &str,
+        force: bool,
+    ) -> Res<()> {
+        let live = clone_image(repo, name);
+        let saved = checkpoint_dir.join(IMAGE_FILE);
+        if !saved.is_file() {
+            return fail(format!("checkpoint image is missing: {}", saved.display()));
+        }
+        if is_mounted(clone_mount) {
+            detach(clone_mount, force)?;
+        }
+        let aside = live.with_file_name(format!("image.rewinding-{}", now_id()));
+        fs::rename(&live, &aside).map_err(|e| format!("move current image aside: {e}"))?;
+        let swapped = clone_image_file(&saved, &live).and_then(|()| attach(&live, clone_mount));
+        if let Err(error) = swapped {
+            if is_mounted(clone_mount) {
+                let _ = detach(clone_mount, true);
+            }
+            let _ = fs::remove_file(&live);
+            let _ = fs::rename(&aside, &live);
+            let _ = attach(&live, clone_mount);
+            return Err(error);
+        }
+        let _ = fs::remove_file(&aside);
+        Ok(())
+    }
+
+    fn checkpoint_delete(
+        &self,
+        _repo: &Repo,
+        _name: &str,
+        checkpoint_dir: &Path,
+        _id: &str,
+    ) -> Res<()> {
+        let image = checkpoint_dir.join(IMAGE_FILE);
+        match fs::remove_file(&image) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => fail(format!("remove {}: {e}", image.display())),
+        }
+    }
+
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
+        Ok(())
+    }
+
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
+        Ok(())
     }
 
     fn clone_bytes(&self, repo: &Repo, name: &str, _mount: &Path) -> u64 {

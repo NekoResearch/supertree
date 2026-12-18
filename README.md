@@ -60,6 +60,10 @@ supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
 supertree restore <name|id>
+supertree checkpoint <clone> [--label <text>]
+supertree checkpoints <clone>
+supertree rewind <clone> <id> [--force]
+supertree checkpoint-drop <clone> <id>
 supertree mount [name]
 supertree refresh [--base <ref>] [--size <size>] [--pool <n>] [--warm <cmd>]... [--watch <path>]...
                  [--copy <path>]... [--trash-keep-days <n>] [--full]
@@ -94,10 +98,10 @@ supertree deinit
 - `du` reports storage bytes per clone and a total. On macOS it uses the clone image's
   allocated blocks; on Linux it reports the apparent size of the clone worktree. Trash and
   golden/pool storage are not included.
-- `rm <name>` refuses if the clone is unmounted or has uncommitted changes, unless
-  `--force`. It moves the clone storage, state, and Git admin registration into retained
-  trash and returns immediately; `--delete-branch` also runs `git branch -d`. Trashed
-  clones can be restored later.
+- `rm <name>` refuses if the clone is unmounted, has uncommitted changes, or has
+  checkpoints, unless `--force`. It moves the clone storage, state, and Git admin
+  registration into retained trash and returns immediately; `--force` drops checkpoints
+  first; `--delete-branch` also runs `git branch -d`. Trashed clones can be restored later.
 - `trash` lists retained clones with id, name, and original path. `trash empty` purges
   all trash entries and frees their storage. `gc` keeps trash tidy: it retries background
   settle (macOS detach), purges entries older than `trash_keep_days`, cleans interrupted
@@ -107,6 +111,13 @@ supertree deinit
 - `restore <name|id>` restores a trashed clone, its worktree registration, and its branch
   if it was deleted. Uncommitted changes and dirty index state from before removal are
   preserved. If multiple trashed clones share a name, pass the id from `supertree trash`.
+- `checkpoint <clone> [--label <text>]` snapshots a mounted clone's live storage, admin
+  index/HEAD, branch, and head commit, and prints the checkpoint id. `checkpoints <clone>`
+  lists retained checkpoints newest first. `rewind <clone> <id>` restores the clone's
+  worktree files, ignored state, Git index, branch ref, and HEAD to that checkpoint and
+  moves the branch ref back/forward; the checkpoint itself remains reusable. `--force`
+  lets macOS force-detach a busy clone volume. `checkpoint-drop <clone> <id>` deletes a
+  checkpoint and its storage. A clone keeps at most 64 checkpoints.
 - `mount [name]` reattaches one macOS clone or remounts the Linux repo volume so clones
   are visible again after a reboot.
 - `refresh` derives the next golden generation from the previous golden storage, resets
@@ -157,15 +168,17 @@ cargo test --release
 ```
 
 - `crates/supertree/tests/e2e.rs`: real CLI lifecycle with trash/restore, mount
-  detach/remount, refresh generation swap, warm failure rollback, copy paths, existing
-  branch, base commit, fork, restore by id, and cleanup, run on the host platform.
+  detach/remount, refresh generation swap, warm failure rollback, incremental/full
+  refresh, checkpoints/rewind, copy paths, existing branch, base commit, fork, restore by
+  id, Linux directory fallback, and cleanup, run on the host platform.
 - `crates/supertree-core/tests/properties.rs`: deterministic property tests for config,
   metadata, copy paths, name sanitization, randomized stateful
   new/rm/refresh/refill sequences, restore roundtrip and conflict cases, copy freshness,
-  new base/existing modes, fork preservation, and regression properties for claim failure
-  fallback, trash rollback, activation failure cleanup, failed init rollback, failed
-  refresh preservation, background task lock/volume races, and volume ensure on force rm
-  and mount.
+  new base/existing modes, fork preservation, incremental refresh skip/full, checkpoint
+  rewind roundtrip/rollback and branch mismatch, and regression properties for claim
+  failure fallback, trash rollback, activation failure cleanup, failed init rollback,
+  failed refresh preservation, background task lock/volume races, and volume ensure on
+  force rm and mount.
 - `platform/linux.rs` unit property tests for image size parsing.
 - Core properties also cover bounded subprocess timeouts, GC expiry/stale artifact
   cleanup, toolchain detection, and command output capture.
@@ -202,11 +215,19 @@ skips `--warm` steps whose watch paths are unchanged between the two golden comm
 `refresh --full` builds fresh storage and reruns all steps. On Linux, if btrfs cannot be
 prepared, supertree stores `dir` in `.git/supertree/backend` and uses directory copies.
 
+## Checkpoints and rewind
+
+`checkpoint` captures the live clone storage (macOS flush + image clonefile, Linux btrfs
+snapshot, directory tree copy), plus the Git admin index/HEAD and branch/head commit.
+`rewind` restores storage and admin metadata and moves the branch ref back or forward
+atomically with rollback on failure. `checkpoint-drop` frees storage. `rm` refuses while
+checkpoints exist unless `--force` is used.
+
 ## Stability
 
 See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
 
-## Limitations in 0.5
+## Limitations in 0.6
 
 - Linux falls back to full directory copies when btrfs is unavailable; that path is
   correct but not copy-on-write and is slow on large repos. There is no XFS reflink
@@ -221,6 +242,8 @@ See [docs/stability.md](docs/stability.md) for the stability checklist and known
 - Trash auto-expires only when `supertree gc` runs; there is no background service yet.
 - Fork requires the source clone to be mounted.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
-- No checkpoints, TUI, desktop app, or agent harness setup.
+- Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind
+  refuses if the clone switched to a different branch since the checkpoint.
+- No TUI, desktop app, or agent harness setup beyond the bundled skill.
 - `gc` cleans stale interrupted creates; orphan branches left by a crash before the
   creating lock is removed are not deleted automatically.
