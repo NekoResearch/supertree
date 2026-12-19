@@ -6,7 +6,10 @@ use std::{
     process::Command,
 };
 
-use crate::util::{CommandResult, Res, command_timeout, fail, run_command, write_atomic};
+use crate::util::{
+    CommandResult, Res, command_timeout, ensure_dir, fail, read_paths_opt, run_command,
+    write_atomic,
+};
 
 fn git_output(dir: &Path, args: &[&str], what: &str) -> Res<CommandResult> {
     assert!(dir.is_absolute());
@@ -33,28 +36,22 @@ pub fn run(dir: &Path, args: &[&str]) -> Res<String> {
 }
 
 pub fn validate_commit(commit: &str) -> Res<()> {
-    if commit.len() != 40 && commit.len() != 64 {
-        return fail(format!("unexpected commit id: {commit}"));
-    }
-    if !commit.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return fail(format!("unexpected commit id: {commit}"));
-    }
+    crate::ensure!(
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|ch| ch.is_ascii_hexdigit()),
+        "unexpected commit id: {commit}"
+    );
     Ok(())
 }
 
 pub fn verify_commit(main_root: &Path, rev: &str) -> Res<String> {
     assert!(main_root.is_absolute());
-    if rev.is_empty() || rev.starts_with('-') {
-        return fail(format!("invalid base `{rev}`"));
-    }
+    crate::ensure!(!rev.is_empty() && !rev.starts_with('-'), "invalid base `{rev}`");
     let output = git_output(
         main_root,
         &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")],
         "git rev-parse",
     )?;
-    if !output.status.success() {
-        return fail(format!("base `{rev}` is not a commit"));
-    }
+    crate::ensure!(output.status.success(), "base `{rev}` is not a commit");
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
     validate_commit(&commit)?;
     Ok(commit)
@@ -77,9 +74,7 @@ pub fn default_base(main_root: &Path) -> Res<String> {
     let branch = run(main_root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .map_err(|_| "cannot determine base branch; pass --base".to_string())?;
     let name = branch.trim().to_string();
-    if name.is_empty() {
-        return fail("cannot determine base branch; pass --base");
-    }
+    crate::ensure!(!name.is_empty(), "cannot determine base branch; pass --base");
     Ok(name)
 }
 
@@ -91,40 +86,26 @@ pub fn ref_exists(repo: &Path, full_ref: &str) -> bool {
         .unwrap_or(false)
 }
 
-struct DirectConfig {
-    log: Option<bool>,
-    user_name: Option<String>,
-    user_email: Option<String>,
-}
-
 fn direct_branch_safe(branch: &str) -> bool {
     assert!(!branch.is_empty());
-    if branch.len() > 255 || branch == "@" || branch == "HEAD" || branch.contains("..") {
-        return false;
-    }
-    if branch.contains("@{") || branch.contains("//") || branch.ends_with('/') {
-        return false;
-    }
-    if !branch
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/'))
-    {
-        return false;
-    }
-    for part in branch.split('/') {
-        if part.is_empty()
-            || part.starts_with('.')
-            || part.ends_with('.')
-            || part.ends_with(".lock")
-        {
-            return false;
-        }
-    }
-    true
+    let bytes_ok =
+        branch.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'));
+    let parts_ok = branch.split('/').all(|p| {
+        !p.is_empty() && !p.starts_with('.') && !p.ends_with('.') && !p.ends_with(".lock")
+    });
+    branch.len() <= 255
+        && branch != "@"
+        && branch != "HEAD"
+        && !branch.contains("..")
+        && !branch.contains("@{")
+        && !branch.contains("//")
+        && !branch.ends_with('/')
+        && bytes_ok
+        && parts_ok
 }
 
 fn direct_env_blocks_refs() -> bool {
-    for key in [
+    [
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
@@ -136,19 +117,18 @@ fn direct_env_blocks_refs() -> bool {
         "GIT_CONFIG_PARAMETERS",
         "GIT_REFLOG_ACTION",
         "GIT_COMMITTER_DATE",
-    ] {
-        if env::var_os(key).is_some() {
-            return true;
-        }
-    }
-    for key in ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
-        if let Some(value) = env::var_os(key)
-            && value != "/dev/null"
-        {
-            return true;
-        }
-    }
-    false
+    ]
+    .iter()
+    .any(|key| env::var_os(key).is_some())
+        || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+            .iter()
+            .any(|key| env::var_os(key).is_some_and(|value| value != "/dev/null"))
+}
+
+struct DirectConfig {
+    log: Option<bool>,
+    user_name: Option<String>,
+    user_email: Option<String>,
 }
 
 fn direct_config(common_dir: &Path) -> Option<DirectConfig> {
@@ -160,12 +140,10 @@ fn direct_config(common_dir: &Path) -> Option<DirectConfig> {
     }
     let text = fs::read_to_string(&path).ok()?;
     let mut section = String::new();
-    let mut log = None;
-    let mut user_name = None;
-    let mut user_email = None;
+    let mut config = DirectConfig { log: None, user_name: None, user_email: None };
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+        if line.is_empty() || line.starts_with(['#', ';']) {
             continue;
         }
         if let Some(inner) = line.strip_prefix('[').and_then(|rest| rest.split(']').next()) {
@@ -180,52 +158,35 @@ fn direct_config(common_dir: &Path) -> Option<DirectConfig> {
             }
             continue;
         }
-        let Some((key, raw_value)) = line.split_once('=') else {
-            continue;
-        };
+        let Some((key, raw_value)) = line.split_once('=') else { continue };
         let key = key.trim().to_ascii_lowercase();
         let value = raw_value.trim();
-        let value = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-            &value[1..value.len() - 1]
-        } else {
-            value
-        };
-        if section == "core" && key == "hookspath" {
-            return None;
-        }
-        if section == "core" && key == "logallrefupdates" {
-            log = match value.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" | "always" => Some(true),
-                "false" | "no" | "off" | "0" => Some(false),
-                _ => return None,
-            };
-        }
-        if section == "user" && key == "name" {
-            user_name = Some(value.to_string());
-        }
-        if section == "user" && key == "email" {
-            user_email = Some(value.to_string());
+        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+        match (section.as_str(), key.as_str()) {
+            ("core", "hookspath") => return None,
+            ("core", "logallrefupdates") => {
+                config.log = match value.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "on" | "1" | "always" => Some(true),
+                    "false" | "no" | "off" | "0" => Some(false),
+                    _ => return None,
+                };
+            }
+            ("user", "name") => config.user_name = Some(value.to_string()),
+            ("user", "email") => config.user_email = Some(value.to_string()),
+            _ => {}
         }
     }
     if common_dir.join("hooks").join("reference-transaction").exists() {
         return None;
     }
-    Some(DirectConfig { log, user_name, user_email })
+    Some(config)
 }
 
 fn direct_identity(config: &DirectConfig) -> Option<(String, String)> {
-    fn pick(key: &str, configured: &Option<String>) -> Option<String> {
-        match env::var_os(key) {
-            Some(value) => {
-                let text = value.into_string().ok()?;
-                if text.is_empty() {
-                    return None;
-                }
-                Some(text)
-            }
-            None => configured.clone(),
-        }
-    }
+    let pick = |key: &str, configured: &Option<String>| match env::var_os(key) {
+        Some(value) => value.into_string().ok().filter(|text| !text.is_empty()),
+        None => configured.clone(),
+    };
     let name = pick("GIT_COMMITTER_NAME", &config.user_name)?;
     let email = pick("GIT_COMMITTER_EMAIL", &config.user_email)?;
     if name.contains(['\n', '\r', '<', '>']) || email.contains(['\n', '\r', '<', '>']) {
@@ -257,15 +218,12 @@ fn direct_reflog_time() -> Option<(i64, String)> {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let mut tm = unsafe { std::mem::zeroed::<DirectTm>() };
-    let result = unsafe { localtime_r(&now, &mut tm) };
-    if result.is_null() {
+    if unsafe { localtime_r(&now, &mut tm) }.is_null() {
         return None;
     }
-    let offset = tm.tm_gmtoff;
-    let sign = if offset < 0 { '-' } else { '+' };
-    let seconds = offset.unsigned_abs();
-    let tz = format!("{sign}{:02}{:02}", seconds / 3600, (seconds % 3600) / 60);
-    Some((now, tz))
+    let sign = if tm.tm_gmtoff < 0 { '-' } else { '+' };
+    let seconds = tm.tm_gmtoff.unsigned_abs();
+    Some((now, format!("{sign}{:02}{:02}", seconds / 3600, (seconds % 3600) / 60)))
 }
 
 fn direct_ref_lock_path(path: &Path) -> PathBuf {
@@ -275,12 +233,19 @@ fn direct_ref_lock_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn direct_write_lock(path: &Path, data: &[u8]) -> Option<PathBuf> {
+    let lock = direct_ref_lock_path(path);
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&lock).ok()?;
+    if file.write_all(data).is_err() {
+        let _ = fs::remove_file(&lock);
+        return None;
+    }
+    Some(lock)
+}
+
 fn direct_object_loose(common_dir: &Path, commit: &str) -> bool {
     assert!(!commit.is_empty());
-    if commit.len() < 3 {
-        return false;
-    }
-    common_dir.join("objects").join(&commit[..2]).join(&commit[2..]).is_file()
+    commit.len() >= 3 && common_dir.join("objects").join(&commit[..2]).join(&commit[2..]).is_file()
 }
 
 fn try_create_branch_direct(main_root: &Path, branch: &str, commit: &str) -> Option<Res<()>> {
@@ -299,69 +264,34 @@ fn try_create_branch_direct(main_root: &Path, branch: &str, commit: &str) -> Opt
         return Some(fail(format!("branch `{branch}` already exists")));
     }
     let ref_path = common_dir.join(&refname);
-    if let Some(parent) = ref_path.parent()
-        && !parent.is_dir()
-        && fs::create_dir_all(parent).is_err()
-    {
-        return None;
+    if let Some(parent) = ref_path.parent() {
+        ensure_dir(parent, "create").ok()?;
     }
-    let lock_path = direct_ref_lock_path(&ref_path);
-    let ref_lock = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-        Ok(file) => file,
-        Err(_) => return None,
-    };
-    let written = writeln!(&ref_lock, "{commit}");
-    drop(ref_lock);
-    if written.is_err() {
-        let _ = fs::remove_file(&lock_path);
-        return None;
-    }
-    let log_lock = match reflog {
+    let log_entry = match reflog {
         None => None,
         Some(((name, email), (timestamp, tz))) => {
             let log_path = common_dir.join("logs").join(&refname);
             if log_path.exists() {
-                let _ = fs::remove_file(&lock_path);
                 return None;
             }
-            if let Some(parent) = log_path.parent()
-                && !parent.is_dir()
-                && fs::create_dir_all(parent).is_err()
-            {
-                let _ = fs::remove_file(&lock_path);
-                return None;
+            if let Some(parent) = log_path.parent() {
+                ensure_dir(parent, "create").ok()?;
             }
-            let log_lock_path = direct_ref_lock_path(&log_path);
-            let mut log_lock =
-                match OpenOptions::new().write(true).create_new(true).open(&log_lock_path) {
-                    Ok(file) => file,
-                    Err(_) => {
-                        let _ = fs::remove_file(&lock_path);
-                        return None;
-                    }
-                };
             let zero = "0".repeat(commit.len());
-            let line = format!("{zero} {commit} {name} <{email}> {timestamp} {tz}\n");
-            if log_lock.write_all(line.as_bytes()).is_err() {
-                let _ = fs::remove_file(&log_lock_path);
-                let _ = fs::remove_file(&lock_path);
-                return None;
-            }
-            drop(log_lock);
-            Some((log_lock_path, log_path))
+            Some((log_path, format!("{zero} {commit} {name} <{email}> {timestamp} {tz}\n")))
         }
     };
-    if fs::rename(&lock_path, &ref_path).is_err() {
-        let _ = fs::remove_file(&lock_path);
-        if let Some((log_lock_path, _)) = log_lock {
-            let _ = fs::remove_file(log_lock_path);
-        }
+    let ref_lock = direct_write_lock(&ref_path, format!("{commit}\n").as_bytes())?;
+    if fs::rename(&ref_lock, &ref_path).is_err() {
+        let _ = fs::remove_file(&ref_lock);
         return None;
     }
-    if let Some((log_lock_path, log_path)) = log_lock
-        && fs::rename(&log_lock_path, &log_path).is_err()
+    if let Some((log_path, line)) = log_entry
+        && fs::write(&log_path, line).is_err()
     {
-        let _ = fs::remove_file(&log_lock_path);
+        let _ = fs::remove_file(&ref_path);
+        let _ = fs::remove_file(&log_path);
+        return None;
     }
     Some(Ok(()))
 }
@@ -371,21 +301,20 @@ fn try_delete_branch_direct(main_root: &Path, branch: &str, expected_commit: &st
         return None;
     }
     let (_, common_dir) = direct_git_dir_pair(main_root)?;
-    let _ = direct_config(&common_dir)?;
+    direct_config(&common_dir)?;
     let refname = format!("refs/heads/{branch}");
     let ref_path = common_dir.join(&refname);
     let meta = fs::symlink_metadata(&ref_path).ok()?;
-    if !meta.is_file() || meta.len() > 4096 {
-        return None;
-    }
-    if fs::read_to_string(&ref_path).ok()?.trim() != expected_commit {
+    if !meta.is_file()
+        || meta.len() > 4096
+        || fs::read_to_string(&ref_path).ok()?.trim() != expected_commit
+    {
         return None;
     }
     let lock_path = direct_ref_lock_path(&ref_path);
     let lock = OpenOptions::new().write(true).create_new(true).open(&lock_path).ok()?;
     drop(lock);
-    let current = fs::read_to_string(&ref_path).ok();
-    if current.as_deref().map(str::trim) != Some(expected_commit) {
+    if fs::read_to_string(&ref_path).ok().as_deref().map(str::trim) != Some(expected_commit) {
         let _ = fs::remove_file(&lock_path);
         return None;
     }
@@ -402,9 +331,7 @@ pub fn create_branch(main_root: &Path, branch: &str, commit: &str) -> Res<()> {
     assert!(main_root.is_absolute());
     assert!(!branch.is_empty());
     validate_commit(commit)?;
-    if branch.starts_with('-') {
-        return fail(format!("invalid branch name `{branch}`"));
-    }
+    crate::ensure!(!branch.starts_with('-'), "invalid branch name `{branch}`");
     if let Some(result) = try_create_branch_direct(main_root, branch, commit) {
         return result;
     }
@@ -428,17 +355,12 @@ pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) -> Re
     assert!(main_root.is_absolute());
     assert!(!branch.is_empty());
     validate_commit(commit)?;
-    if branch.starts_with('-') {
-        return fail(format!("invalid branch name `{branch}`"));
-    }
-    let Some(current) = branch_head(main_root, branch) else {
-        return Ok(());
-    };
+    crate::ensure!(!branch.starts_with('-'), "invalid branch name `{branch}`");
+    let Some(current) = branch_head(main_root, branch) else { return Ok(()) };
     if current != commit {
         return Ok(());
     }
-    let branches = worktree_branches(main_root)?;
-    if branches.iter().any(|checked_out| checked_out == branch) {
+    if worktree_branches(main_root)?.iter().any(|checked_out| checked_out == branch) {
         return Ok(());
     }
     if try_delete_branch_direct(main_root, branch, commit).is_some() {
@@ -447,13 +369,20 @@ pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) -> Re
     let refname = format!("refs/heads/{branch}");
     let output =
         git_output(main_root, &["update-ref", "-d", &refname, commit], "git update-ref -d")?;
-    if output.status.success() {
-        return Ok(());
-    }
-    fail(format!(
+    crate::ensure!(
+        output.status.success(),
         "delete orphan branch `{branch}`: {}",
         String::from_utf8_lossy(&output.stderr).trim()
-    ))
+    );
+    Ok(())
+}
+
+fn read_small(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() > 4096 {
+        return None;
+    }
+    fs::read_to_string(path).ok()
 }
 
 fn direct_git_dir(worktree: &Path) -> Option<PathBuf> {
@@ -467,30 +396,23 @@ fn direct_git_dir(worktree: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = fs::read_to_string(&dotgit).ok()?;
-    let pointer = text.trim().strip_prefix("gitdir: ")?;
-    let raw = Path::new(pointer);
-    let path = if raw.is_absolute() { raw.to_path_buf() } else { worktree.join(raw) };
-    fs::canonicalize(path).ok()
+    let raw = Path::new(text.trim().strip_prefix("gitdir: ")?);
+    fs::canonicalize(if raw.is_absolute() { raw.to_path_buf() } else { worktree.join(raw) }).ok()
 }
 
 fn direct_common_dir(git_dir: &Path) -> Option<PathBuf> {
     assert!(git_dir.is_absolute());
     let common_file = git_dir.join("commondir");
-    if common_file.is_file() {
-        let meta = fs::metadata(&common_file).ok()?;
-        if meta.len() > 4096 {
-            return None;
-        }
-        let text = fs::read_to_string(&common_file).ok()?;
-        let value = text.trim();
-        if value.is_empty() {
-            return None;
-        }
-        let raw = Path::new(value);
-        let path = if raw.is_absolute() { raw.to_path_buf() } else { git_dir.join(raw) };
-        return fs::canonicalize(path).ok();
+    if !common_file.is_file() {
+        return Some(git_dir.to_path_buf());
     }
-    Some(git_dir.to_path_buf())
+    let text = read_small(&common_file)?;
+    let value = text.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let raw = Path::new(value);
+    fs::canonicalize(if raw.is_absolute() { raw.to_path_buf() } else { git_dir.join(raw) }).ok()
 }
 
 fn direct_ref_sha(common_dir: &Path, full_ref: &str) -> Option<Option<String>> {
@@ -503,31 +425,30 @@ fn direct_ref_sha(common_dir: &Path, full_ref: &str) -> Option<Option<String>> {
     match fs::read_to_string(&ref_path) {
         Ok(text) => {
             let value = text.trim();
-            if value.is_empty() || value.starts_with("ref:") || value.len() > 128 {
+            if value.is_empty()
+                || value.starts_with("ref:")
+                || value.len() > 128
+                || validate_commit(value).is_err()
+            {
                 return None;
             }
-            validate_commit(value).ok()?;
             Some(Some(value.to_string()))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let packed = common_dir.join("packed-refs");
             let text = match fs::read_to_string(&packed) {
                 Ok(text) => text,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Some(None);
-                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
                 Err(_) => return None,
             };
             if text.len() > 16 * 1024 * 1024 {
                 return None;
             }
             for line in text.lines() {
-                if line.starts_with('#') || line.starts_with('^') {
+                if line.starts_with(['#', '^']) {
                     continue;
                 }
-                let Some((sha, name)) = line.split_once(' ') else {
-                    continue;
-                };
+                let Some((sha, name)) = line.split_once(' ') else { continue };
                 if name == full_ref {
                     validate_commit(sha).ok()?;
                     return Some(Some(sha.to_string()));
@@ -579,12 +500,7 @@ fn direct_worktree_branches(main_root: &Path) -> Option<Vec<String>> {
     let (git_dir, common_dir) = direct_git_dir_pair(main_root)?;
     let mut branches = Vec::new();
     let mut add_head = |dir: &Path| -> Option<()> {
-        let path = dir.join("HEAD");
-        let meta = fs::metadata(&path).ok()?;
-        if meta.len() > 4096 {
-            return None;
-        }
-        let text = fs::read_to_string(&path).ok()?;
+        let text = read_small(&dir.join("HEAD"))?;
         let value = text.trim();
         if let Some(branch) = value.strip_prefix("ref: refs/heads/") {
             if branch.is_empty() || branch.contains(['\n', '\r']) {
@@ -597,26 +513,13 @@ fn direct_worktree_branches(main_root: &Path) -> Option<Vec<String>> {
         Some(())
     };
     add_head(&git_dir)?;
-    let worktrees = common_dir.join("worktrees");
-    let mut admins = Vec::new();
-    match fs::read_dir(&worktrees) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.ok()?;
-                if entry.path().is_dir() {
-                    admins.push(entry.path());
-                }
-                if admins.len() > 10_000 {
-                    return None;
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
+    let mut admins = read_paths_opt(&common_dir.join("worktrees")).ok()?;
+    if admins.len() > 10_000 {
+        return None;
     }
     admins.sort();
-    for admin in admins {
-        add_head(&admin)?;
+    for admin in admins.iter().filter(|admin| admin.is_dir()) {
+        add_head(admin)?;
     }
     Some(branches)
 }
@@ -627,22 +530,16 @@ pub fn worktree_branches(main_root: &Path) -> Res<Vec<String>> {
         return Ok(branches);
     }
     let out = run(main_root, &["worktree", "list", "--porcelain"])?;
-    let mut branches = Vec::new();
-    for line in out.lines() {
-        if let Some(full) = line.strip_prefix("branch refs/heads/") {
-            branches.push(full.to_string());
-        }
-    }
-    Ok(branches)
+    Ok(out
+        .lines()
+        .filter_map(|line| line.strip_prefix("branch refs/heads/").map(str::to_string))
+        .collect())
 }
 
 pub fn current_branch(wt: &Path) -> Res<String> {
     assert!(wt.is_absolute());
-    let out = run(wt, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    let branch = out.trim().to_string();
-    if branch.is_empty() {
-        return fail("HEAD is detached");
-    }
+    let branch = run(wt, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim().to_string();
+    crate::ensure!(!branch.is_empty(), "HEAD is detached");
     Ok(branch)
 }
 
@@ -659,10 +556,12 @@ pub fn update_branch_ref(
     let refname = format!("refs/heads/{branch}");
     let output =
         git_output(main_root, &["update-ref", &refname, new_commit, old_commit], "git update-ref")?;
-    if output.status.success() {
-        return Ok(());
-    }
-    fail(format!("move branch `{branch}`: {}", String::from_utf8_lossy(&output.stderr).trim()))
+    crate::ensure!(
+        output.status.success(),
+        "move branch `{branch}`: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 pub fn delete_branch(main_root: &Path, branch: &str) -> Res<()> {
@@ -684,9 +583,7 @@ pub fn delete_branch(main_root: &Path, branch: &str) -> Res<()> {
 pub fn worktree_add_detached(main_root: &Path, wt: &Path, rev: &str) -> Res<()> {
     assert!(main_root.is_absolute());
     assert!(wt.is_absolute());
-    if rev.is_empty() || rev.starts_with('-') {
-        return fail(format!("invalid base `{rev}`"));
-    }
+    crate::ensure!(!rev.is_empty() && !rev.starts_with('-'), "invalid base `{rev}`");
     let path = wt.to_string_lossy().into_owned();
     run(main_root, &["worktree", "add", "--quiet", "--detach", &path, rev]).map(|_| ())
 }
@@ -699,29 +596,24 @@ pub fn refresh_index(wt: &Path) -> Res<()> {
 
 pub fn head_commit(dir: &Path) -> Res<String> {
     assert!(dir.is_absolute());
-    if let Some(git_dir) = direct_git_dir(dir) {
-        let head_path = git_dir.join("HEAD");
-        if let Ok(meta) = fs::metadata(&head_path)
-            && meta.len() <= 4096
-            && let Ok(text) = fs::read_to_string(&head_path)
-        {
-            let value = text.trim();
-            if validate_commit(value).is_ok() {
-                return Ok(value.to_string());
-            }
-            if let Some(refname) = value.strip_prefix("ref: ") {
-                let refname = refname.trim();
-                if refname.starts_with("refs/")
-                    && let Some(common_dir) = direct_common_dir(&git_dir)
-                    && let Some(Some(commit)) = direct_ref_sha(&common_dir, refname)
-                {
-                    return Ok(commit);
-                }
+    if let Some(git_dir) = direct_git_dir(dir)
+        && let Some(text) = read_small(&git_dir.join("HEAD"))
+    {
+        let value = text.trim();
+        if validate_commit(value).is_ok() {
+            return Ok(value.to_string());
+        }
+        if let Some(refname) = value.strip_prefix("ref: ") {
+            let refname = refname.trim();
+            if refname.starts_with("refs/")
+                && let Some(common_dir) = direct_common_dir(&git_dir)
+                && let Some(Some(commit)) = direct_ref_sha(&common_dir, refname)
+            {
+                return Ok(commit);
             }
         }
     }
-    let out = run(dir, &["rev-parse", "HEAD"])?;
-    let commit = out.trim().to_string();
+    let commit = run(dir, &["rev-parse", "HEAD"])?.trim().to_string();
     validate_commit(&commit)?;
     Ok(commit)
 }
@@ -737,10 +629,8 @@ pub fn diff_quiet(dir: &Path, old: &str, new: &str, paths: &[String]) -> Res<boo
     assert!(!paths.is_empty());
     validate_commit(old)?;
     validate_commit(new)?;
-    let mut args: Vec<&str> = vec!["diff", "--quiet", old, new, "--"];
-    for path in paths {
-        args.push(path.as_str());
-    }
+    let mut args = vec!["diff", "--quiet", old, new, "--"];
+    args.extend(paths.iter().map(String::as_str));
     let output = git_output(dir, &args, "git diff --quiet")?;
     match output.status.code() {
         Some(0) => Ok(true),
@@ -752,21 +642,19 @@ pub fn diff_quiet(dir: &Path, old: &str, new: &str, paths: &[String]) -> Res<boo
 pub fn status_porcelain(wt: &Path) -> Res<String> {
     assert!(wt.is_absolute());
     let output = git_output(wt, &["status", "--porcelain"], "git status")?;
-    if !output.status.success() {
-        return fail(format!(
-            "git status in {}: {}",
-            wt.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
+    crate::ensure!(
+        output.status.success(),
+        "git status in {}: {}",
+        wt.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn admin_gitdir(admin_dir: &Path) -> Option<PathBuf> {
     assert!(admin_dir.is_absolute());
-    let text = fs::read_to_string(admin_dir.join("gitdir")).ok()?;
-    let path = PathBuf::from(text.trim());
-    if path.is_absolute() { Some(path) } else { None }
+    let path = PathBuf::from(fs::read_to_string(admin_dir.join("gitdir")).ok()?.trim());
+    path.is_absolute().then_some(path)
 }
 
 pub fn admin_matches(admin_dir: &Path, wt: &Path) -> bool {
@@ -781,20 +669,18 @@ pub fn drop_admin(common_dir: &Path, admin_name: &str, wt: &Path) -> Res<bool> {
     if !admin_dir.exists() {
         return Ok(false);
     }
-    if !admin_matches(&admin_dir, wt) {
-        return fail(format!(
-            "worktree registration {} does not match {}",
-            admin_dir.display(),
-            wt.display()
-        ));
-    }
+    crate::ensure!(
+        admin_matches(&admin_dir, wt),
+        "worktree registration {} does not match {}",
+        admin_dir.display(),
+        wt.display()
+    );
     fs::remove_dir_all(&admin_dir).map_err(|e| format!("remove {}: {e}", admin_dir.display()))?;
     Ok(true)
 }
 
-pub fn drop_registration_for(common_dir: &Path, wt: &Path) -> Res<()> {
+fn drop_matching_admins(common_dir: &Path, matches: impl Fn(&Path) -> bool) -> Res<()> {
     assert!(common_dir.is_absolute());
-    assert!(wt.is_absolute());
     let dir = common_dir.join("worktrees");
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -803,11 +689,17 @@ pub fn drop_registration_for(common_dir: &Path, wt: &Path) -> Res<()> {
     };
     for entry in entries.flatten() {
         let admin = entry.path();
-        if admin.is_dir() && admin_matches(&admin, wt) {
+        if admin.is_dir() && matches(&admin) {
             fs::remove_dir_all(&admin).map_err(|e| format!("remove {}: {e}", admin.display()))?;
         }
     }
     Ok(())
+}
+
+pub fn drop_registration_for(common_dir: &Path, wt: &Path) -> Res<()> {
+    assert!(common_dir.is_absolute());
+    assert!(wt.is_absolute());
+    drop_matching_admins(common_dir, |admin| admin_matches(admin, wt))
 }
 
 pub fn drop_registrations_under(common_dir: &Path, roots: &[&Path]) -> Res<()> {
@@ -816,25 +708,10 @@ pub fn drop_registrations_under(common_dir: &Path, roots: &[&Path]) -> Res<()> {
     for root in roots {
         assert!(root.is_absolute());
     }
-    let dir = common_dir.join("worktrees");
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return fail(format!("read {}: {e}", dir.display())),
-    };
-    for entry in entries.flatten() {
-        let admin = entry.path();
-        if !admin.is_dir() {
-            continue;
-        }
-        let Some(gitfile) = admin_gitdir(&admin) else {
-            continue;
-        };
-        if roots.iter().any(|root| gitfile.starts_with(root)) {
-            fs::remove_dir_all(&admin).map_err(|e| format!("remove {}: {e}", admin.display()))?;
-        }
-    }
-    Ok(())
+    drop_matching_admins(common_dir, |admin| {
+        admin_gitdir(admin)
+            .is_some_and(|gitfile| roots.iter().any(|root| gitfile.starts_with(root)))
+    })
 }
 
 pub fn golden_admin_from_gitfile(wt: &Path) -> Res<PathBuf> {
@@ -846,9 +723,7 @@ pub fn golden_admin_from_gitfile(wt: &Path) -> Res<PathBuf> {
         .strip_prefix("gitdir: ")
         .ok_or_else(|| format!("bad .git file in {}", wt.display()))?;
     let admin = PathBuf::from(pointer);
-    if !admin.is_absolute() {
-        return fail(format!("relative gitdir in {}", path.display()));
-    }
+    crate::ensure!(admin.is_absolute(), "relative gitdir in {}", path.display());
     Ok(admin)
 }
 
@@ -865,7 +740,7 @@ pub fn register_worktree(
     assert!(index_source.is_absolute());
     assert!(head.ends_with('\n'));
     let worktrees = common_dir.join("worktrees");
-    fs::create_dir_all(&worktrees).map_err(|e| format!("create {}: {e}", worktrees.display()))?;
+    ensure_dir(&worktrees, "create")?;
     let admin_dir = worktrees.join(admin_name);
     fs::create_dir(&admin_dir)
         .map_err(|e| format!("create worktree registration {}: {e}", admin_dir.display()))?;

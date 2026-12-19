@@ -23,43 +23,32 @@ pub fn ensure_parent(path: &Path) -> Res<()> {
     ensure_dir(parent, "create")
 }
 
-pub fn remove_file_if(path: &Path) -> Res<()> {
+fn remove_with(path: &Path, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> Res<()> {
     assert!(path.is_absolute());
-    match fs::remove_file(path) {
+    match remove(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => fail(format!("remove {}: {e}", path.display())),
     }
 }
 
-pub fn remove_dir_if(path: &Path) -> Res<()> {
-    assert!(path.is_absolute());
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => fail(format!("remove {}: {e}", path.display())),
-    }
-}
+pub fn remove_file_if(path: &Path) -> Res<()> { remove_with(path, |path| fs::remove_file(path)) }
+pub fn remove_dir_if(path: &Path) -> Res<()> { remove_with(path, |path| fs::remove_dir(path)) }
+pub fn remove_tree_if(path: &Path) -> Res<()> { remove_with(path, |path| fs::remove_dir_all(path)) }
 
-pub fn remove_tree_if(path: &Path) -> Res<()> {
-    assert!(path.is_absolute());
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => fail(format!("remove {}: {e}", path.display())),
-    }
+fn collect_paths(entries: fs::ReadDir) -> Vec<PathBuf> {
+    entries.flatten().map(|entry| entry.path()).collect()
 }
 
 pub fn read_paths(dir: &Path) -> Res<Vec<PathBuf>> {
     assert!(dir.is_absolute());
-    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
-    Ok(entries.flatten().map(|entry| entry.path()).collect())
+    Ok(collect_paths(fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?))
 }
 
 pub fn read_paths_opt(dir: &Path) -> Res<Vec<PathBuf>> {
     assert!(dir.is_absolute());
     match fs::read_dir(dir) {
-        Ok(entries) => Ok(entries.flatten().map(|entry| entry.path()).collect()),
+        Ok(entries) => Ok(collect_paths(entries)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => fail(format!("read {}: {e}", dir.display())),
     }
