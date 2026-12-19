@@ -5,10 +5,8 @@ use std::{
     process::{Command, Output},
     time::{SystemTime, UNIX_EPOCH},
 };
-
 const BIN: &str = env!("CARGO_BIN_EXE_supertree");
 const WARM: &str = "mkdir -p node_modules && echo installed > node_modules/x.js";
-
 macro_rules! git { ($c:expr, $a:expr $(, $d:tt)* $(,)?) => {{ $(let _ = $d;)* let mut all = vec!["-C", $c.to_str().unwrap()]; all.extend_from_slice($a); Command::new("git").args(all).output().unwrap() }}; }
 macro_rules! gt { ($c:expr, $a:expr $(, $d:tt)* $(,)?) => {{ $(let _ = $d;)* let o = expect_ok(git!($c, $a)); String::from_utf8_lossy(&o.stdout).trim().to_string() }}; }
 macro_rules! supertree { ($c:expr, $a:expr $(, $d:tt)* $(,)?) => {{ $(let _ = $d;)* supertree_env!($c, $a, &[]) }}; }
@@ -56,11 +54,9 @@ macro_rules! restore_eq { ($r:expr, $n:expr, $p:expr $(, $d:tt)* $(,)?) => { $(l
 macro_rules! clean_clone { ($c:expr, $h:expr, $b:expr $(, $d:tt)* $(,)?) => { $(let _ = $d;)* assert!(on_branch!($c, $b)); assert!(at_head!($c, $h)); assert!(clean!($c)); }; }
 macro_rules! branches { ($c:expr, $n:expr $(, $d:tt)* $(,)?) => {{ $(let _ = $d;)* gt!($c, &["branch", "--list", $n]) }}; }
 macro_rules! rev_is { ($c:expr, $n:expr, $e:expr $(, $d:tt)* $(,)?) => {{ $(let _ = $d;)* gt!($c, &["rev-parse", $n]) == $e.as_str() }}; }
-
 struct Sandbox {
     root: PathBuf,
 }
-
 impl Sandbox {
     fn new(label: &str) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -71,18 +67,15 @@ impl Sandbox {
         Self { root }
     }
 }
-
 impl Drop for Sandbox {
     fn drop(&mut self) {
         detach_all(&self.root);
         let _ = fs::remove_dir_all(&self.root);
     }
 }
-
 fn status_ok(cmd: &mut Command) -> bool {
     cmd.status().map(|status| status.success()).unwrap_or(false)
 }
-
 fn detach_all(root: &Path) {
     let mut mounts = Vec::new();
     collect_mounts(root, &mut mounts);
@@ -95,7 +88,6 @@ fn detach_all(root: &Path) {
         }
     }
 }
-
 fn detach_clone_for_test(clone_root: &Path, clone_mount: &Path) -> bool {
     if cfg!(target_os = "macos") {
         return status_ok(Command::new("hdiutil").args(["detach", "-quiet"]).arg(clone_mount));
@@ -112,7 +104,6 @@ fn detach_clone_for_test(clone_root: &Path, clone_mount: &Path) -> bool {
     }
     false
 }
-
 fn collect_mounts(root: &Path, mounts: &mut Vec<PathBuf>) {
     let mut stack = vec![root.to_path_buf()];
     for _ in 0..10_000 {
@@ -137,12 +128,10 @@ fn collect_mounts(root: &Path, mounts: &mut Vec<PathBuf>) {
         }));
     }
 }
-
 fn expect_ok(output: Output) -> Output {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     output
 }
-
 fn supertree_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
     use std::{io::Write, process::Stdio};
     let mut child = Command::new(BIN)
@@ -156,7 +145,6 @@ fn supertree_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
     child.stdin.take().expect("piped stdin").write_all(input).unwrap();
     child.wait_with_output().unwrap()
 }
-
 fn make_repo(sandbox: &Sandbox) -> PathBuf {
     let repo = sandbox.root.join("demo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -168,7 +156,6 @@ fn make_repo(sandbox: &Sandbox) -> PathBuf {
     commit!(&repo, "c1");
     repo
 }
-
 #[test]
 fn worktree_lifecycle() {
     let (sandbox, repo) = setup!("lifecycle");
@@ -176,24 +163,20 @@ fn worktree_lifecycle() {
     let state = repo.join(".git/supertree");
     init_ok!(&repo, "2", WARM, &[]);
     assert_eq!(rd!(state.join("current")).trim(), "1");
-
     let c1 = gt!(&repo, &["rev-parse", "HEAD"]);
     let alpha_path = clone_root.join("alpha/demo");
     assert_eq!(PathBuf::from(st!(&repo, &["new", "alpha"])), alpha_path);
     clean_clone!(&alpha_path, &c1, "alpha");
     assert!(same!(&alpha_path, "node_modules/x.js", "installed\n"));
     assert!(isf!(&repo, ".git/worktrees/supertree-alpha/locked"));
-
     assert_eq!(pb!(st!(&repo, &["new", "beta"])), clone_root.join("beta/demo"));
     has!(st!(&repo, &["ls"]), "alpha", "beta", "mounted");
     let wl = gt!(&repo, &["worktree", "list", "--porcelain"]);
     has!(wl, "worktree ", "alpha/demo", "beta/demo");
-
     fail!(&repo, &["new", "alpha"], &["new", "gamma", "--name", "alpha"]);
     fail!(&repo, &["new", "gamma", "--name", "bad/name"], &["rm", "missing"]);
     fail!(&repo, &["new", "bad..branch"]);
     assert!(gone!(repo.join(".git/refs/heads/bad..branch")));
-
     wr!(alpha_path.join("src/a.txt"), "dirty\n");
     fail!(&repo, &["rm", "alpha"]);
     assert!(isf!(&alpha_path, "src/a.txt"));
@@ -205,24 +188,20 @@ fn worktree_lifecycle() {
     assert_eq!(rd!(alpha_path.join("src/a.txt")), "dirty\n");
     wr!(alpha_path.join("src/a.txt"), "v1\n");
     assert!(clean!(&alpha_path));
-
     ok!(&repo, &["rm", "alpha", "--delete-branch"]);
     assert!(gt!(&repo, &["branch", "--list", "alpha"]).is_empty());
     restore_eq!(&repo, "alpha", &alpha_path);
     check!(on_branch!(&alpha_path, "alpha"), clean!(&alpha_path));
-
     ok!(&repo, &["rm", "beta", "--delete-branch"]);
     check!(gone!(clone_root.join("beta")), branches!(&repo, "beta").is_empty());
     restore_eq!(&repo, "beta", &clone_root.join("beta/demo"));
     assert!(gt!(&repo, &["branch", "--list", "beta"]).contains("beta"));
     assert!(gt!(&repo, &["rev-parse", "--verify", "refs/heads/beta"]).len() >= 40);
-
     let pre_path = pb!(st!(&repo, &["new", "pre"]));
     assert!(detach_clone_for_test(&clone_root, &clone_root.join("pre")));
     assert!(st!(&repo, &["ls"]).contains("detached"));
     ok!(&repo, &["mount", "pre"]);
     check!(clean!(&pre_path), st!(&repo, &["ls"]).contains("mounted"));
-
     commit_file!(&repo, "src/a.txt", "v2\n", "c2");
     let c2 = gt!(&repo, &["rev-parse", "HEAD"]);
     ok!(&repo, &["refresh"]);
@@ -232,12 +211,10 @@ fn worktree_lifecycle() {
     assert!(isf!(&state, "golden/gen-2/image.sparseimage"));
     #[cfg(target_os = "linux")]
     assert!(isd!(&clone_root, ".supertree-golden/gen-2"));
-
     let post_path = pb!(st!(&repo, &["new", "post"]));
     check!(at_head!(&post_path, &c2), clean!(&post_path));
     files!(&post_path, "src/a.txt" => "v2\n", "node_modules/x.js" => "installed\n");
     check!(at_head!(&pre_path, &c1), same!(&pre_path, "src/a.txt", "v1\n"));
-
     fail!(&repo, &["deinit"]);
     rm_plain!(&repo, &["pre", "post", "alpha", "beta"]);
     has!(st!(&repo, &["trash"]), "post");
@@ -249,7 +226,6 @@ fn worktree_lifecycle() {
     let remaining = gt!(&repo, &["worktree", "list", "--porcelain"]);
     check!(!remaining.contains("alpha/demo"), remaining.matches("worktree ").count() == 1);
 }
-
 #[test]
 fn failed_warm_rolls_back() {
     let (sandbox, repo) = setup!("warmfail");
@@ -263,7 +239,6 @@ fn failed_warm_rolls_back() {
     assert!(gone!(sandbox.root.join("demo.supertree")));
     fail!(&repo, &["new", "feature"]);
 }
-
 #[test]
 fn copy_existing_base_fork_and_trash_restore_by_id() {
     let (sandbox, repo) = setup!("features");
@@ -274,24 +249,20 @@ fn copy_existing_base_fork_and_trash_restore_by_id() {
     assert!(git!(&repo, &["branch", "side", &c1]).status.success());
     commit_file!(&repo, "src/a.txt", "v2\n", "c2");
     let c2 = gt!(&repo, &["rev-parse", "HEAD"]);
-
     let alpha = pb!(st!(&repo, &["new", "alpha"]));
     assert!(same!(&alpha, ".env.local", "A=1\n"));
     wr!(repo.join(".env.local"), "A=2\n");
     let beta = pb!(st!(&repo, &["new", "beta"]));
     check!(same!(&beta, ".env.local", "A=2\n"), same!(&alpha, ".env.local", "A=1\n"));
-
     let side = pb!(st!(&repo, &["new", "side", "--existing"]));
     assert_eq!(side, clone_root.join("side/demo"));
     check!(on_branch!(&side, "side"), at_head!(&side, &c1), clean!(&side));
     files!(&side, ".env.local" => "A=2\n", "node_modules/x.js" => "installed\n");
     fail!(&repo, &["new", "side", "--existing", "--name", "side2"]);
     fail!(&repo, &["new", "main", "--existing", "--name", "main2"]);
-
     let based = pb!(st!(&repo, &["new", "from-base", "--base", &c2]));
     check!(at_head!(&based, &c2), clean!(&based));
     files!(&based, "src/a.txt" => "v2\n", ".env.local" => "A=2\n");
-
     commit_file!(&beta, "src/b.txt", "from-beta\n", "beta work");
     let beta_head = gt!(&beta, &["rev-parse", "HEAD"]);
     wr!(beta.join("src/a.txt"), "dirty-fork\n");
@@ -301,7 +272,6 @@ fn copy_existing_base_fork_and_trash_restore_by_id() {
     assert!(status_is!(&fork, "M src/a.txt"));
     files!(&fork, "src/b.txt" => "from-beta\n", "src/a.txt" => "dirty-fork\n");
     assert!(same!(&fork, "node_modules/x.js", "installed\n"));
-
     ok!(&repo, &["rm", "fork1", "--force"]);
     assert!(gone!(&fork));
     let id = trash_id!(st!(&repo, &["trash"]));
@@ -309,10 +279,8 @@ fn copy_existing_base_fork_and_trash_restore_by_id() {
     check!(same!(&fork, "src/a.txt", "dirty-fork\n"), status_is!(&fork, "M src/a.txt"));
     has!(st!(&repo, &["du"]), "fork1", "total:");
     assert!(st!(&repo, &["gc"]).contains("checked"));
-
     teardown!(&repo, &["alpha", "beta", "side", "from-base", "fork1"]);
 }
-
 #[test]
 fn incremental_refresh_and_full_refresh_cli() {
     let (_sandbox, repo) = setup!("incremental");
@@ -324,7 +292,6 @@ fn incremental_refresh_and_full_refresh_cli() {
     let first = pb!(st!(&repo, &["new", "first"]));
     files!(&first, "node_modules/package-count" => "1", "node_modules/build-count" => "1");
     discard!(&repo, &["first"]);
-
     commit_file!(&repo, "src/a.txt", "v2\n", "change a");
     ok!(&repo, &["refresh"]);
     let after = pb!(st!(&repo, &["new", "after"]));
@@ -332,14 +299,12 @@ fn incremental_refresh_and_full_refresh_cli() {
     files!(&after, "node_modules/build.txt" => "build\n", "src/a.txt" => "v2\n");
     assert!(clean!(&after));
     discard!(&repo, &["after"]);
-
     ok!(&repo, &["refresh", "--full"]);
     let clean = pb!(st!(&repo, &["new", "clean"]));
     files!(&clean, "node_modules/package-count" => "1", "node_modules/build-count" => "1");
     assert!(same!(&clean, "node_modules/build.txt", "build\n"));
     teardown!(&repo, &["clean"]);
 }
-
 #[cfg(target_os = "linux")]
 #[test]
 fn directory_fallback_backend_lifecycle() {
@@ -377,7 +342,6 @@ fn directory_fallback_backend_lifecycle() {
     run(&["deinit"]);
     assert!(gone!(repo.join(".git/supertree")));
 }
-
 #[test]
 fn checkpoint_and_rewind_cli() {
     let (_sandbox, repo) = setup!("checkpoint");
@@ -388,32 +352,27 @@ fn checkpoint_and_rewind_cli() {
     let id1 = st!(&repo, &["checkpoint", "b1", "--label", "first"]);
     assert!(id1.len() >= 8);
     has!(st!(&repo, &["checkpoints", "b1"]), id1.as_str(), "first");
-
     commit!(&wt, "c2");
     let c2 = gt!(&wt, &["rev-parse", "HEAD"]);
     assert_ne!(c1, c2);
     wr!(wt.join("src/a.txt"), "snap2\n");
     let id2 = st!(&repo, &["checkpoint", "b1"]);
     assert_ne!(id1, id2);
-
     wr!(wt.join("src/a.txt"), "after\n");
     ok!(&repo, &["rewind", "b1", &id1]);
     check!(at_head!(&wt, &c1), gt!(&wt, &["status", "--porcelain"]).contains("src/a.txt"));
     files!(&wt, "src/a.txt" => "snap1\n", "node_modules/x.js" => "installed\n");
-
     ok!(&repo, &["rewind", "b1", &id2]);
     check!(at_head!(&wt, &c2), gt!(&wt, &["log", "-1", "--format=%s"]) == "c2");
     assert!(same!(&wt, "src/a.txt", "snap2\n"));
     let st_out = gt!(&wt, &["status", "--porcelain"]);
     assert!(st_out.contains("src/a.txt"));
-
     ok!(&repo, &["rewind", "b1", &id1]);
     assert!(at_head!(&wt, &c1));
     ok!(&repo, &["checkpoint-drop", "b1", &id1]);
     fail!(&repo, &["rewind", "b1", &id1]);
     teardown!(&repo, &["b1"]);
 }
-
 #[test]
 fn hooks_setup_and_context_cli() {
     let (sandbox, repo) = setup!("hooks");
@@ -426,7 +385,6 @@ fn hooks_setup_and_context_cli() {
     has!(ctx, "rules:", "supertree new", "supertree checkpoint", "supertree rewind");
     has!(st!(&alpha, &["hook", "context"]), "current checkout: clone `alpha` (branch `alpha`)");
     ok_empty_stdout!(&sandbox.root, &["hook", "context"]);
-
     has!(hook!(&repo, "install", "claude"), "hook target claude (project): installed");
     let script = repo.join(".claude/hooks/supertree-context.sh");
     let settings = repo.join(".claude/settings.local.json");
@@ -438,7 +396,6 @@ fn hooks_setup_and_context_cli() {
     has!(hook!(&repo, "status", "claude"), "hook target claude (project): installed");
     has!(run_hook!(&repo, &script), "repo `demo`", "current checkout: main checkout");
     assert!(run_hook!(&alpha, &script).contains("clone `alpha`"));
-
     has!(hook!(&repo, "install", "claude"), "already installed");
     wr!(&settings, "{}\n");
     has!(hook_err!(&repo, "install", "claude"), "refusing to overwrite existing Claude settings");
@@ -449,7 +406,6 @@ fn hooks_setup_and_context_cli() {
     has!(st!(&repo, &["hooks", "uninstall"]), "hook target claude (project): removed");
     check!(gone!(&script), gone!(&settings));
     has!(st!(&repo, &["hooks", "status"]), "not installed");
-
     let home = sandbox.root.join("home");
     fs::create_dir_all(&home).unwrap();
     let envs = [("HOME", home.to_str().unwrap())];
@@ -461,7 +417,6 @@ fn hooks_setup_and_context_cli() {
     has!(hook_u_eq!(&repo, &envs), "hook target claude (user): removed");
     check!(gone!(&uscript), gone!(&usettings));
     fail!(&repo, &["hooks", "install", "--target", "other"]);
-
     has!(hook!(&repo, "install", "opencode"), "hook target opencode (project): installed");
     let plugin = repo.join(".opencode/plugins/supertree.js");
     assert!(plugin.is_file());
@@ -475,16 +430,13 @@ fn hooks_setup_and_context_cli() {
     assert_eq!(rd!(&plugin), "// user edit\n");
     fs::remove_file(&plugin).unwrap();
     ok!(&repo, &["hooks", "uninstall", "--target", "opencode"]);
-
     let uplugin = home.join(".config/opencode/plugins/supertree.js");
     has!(hook_u!(&repo, &envs, "install", "opencode"), "hook target opencode (user): installed");
     assert!(uplugin.is_file());
     has!(hook_u!(&repo, &envs, "uninstall", "opencode"), "hook target opencode (user): removed");
     assert!(gone!(&uplugin));
-
     teardown!(&repo, &["alpha"]);
 }
-
 #[test]
 fn tui_scripted_mount_refresh_remove_cli() {
     let (sandbox, repo) = setup!("tui");
@@ -494,26 +446,21 @@ fn tui_scripted_mount_refresh_remove_cli() {
     let beta = pb!(st!(&repo, &["new", "beta"]));
     assert!(detach_clone_for_test(&clone_root, &clone_root.join("alpha")));
     assert!(st!(&repo, &["ls"]).contains("detached"));
-
     let mounted_text = tui_ok!(&repo, b"mrq");
     has!(mounted_text, "supertree tui: 2 clone(s)", "mounted `alpha`", "refreshed: 2 clone(s)");
     let list = st!(&repo, &["ls"]);
     assert!(list.lines().any(|line| line.starts_with("alpha") && line.contains("mounted")));
-
     let removed_text = tui_ok!(&repo, b"jdyq");
     has!(removed_text, "remove `beta`? press y to confirm", "removed `beta` to trash");
     check!(gone!(&beta), !st!(&repo, &["ls"]).contains("beta"));
     has!(st!(&repo, &["trash"]), "beta");
-
     wr!(alpha.join("src/a.txt"), "dirty\n");
     let refused_text = tui_ok!(&repo, b"dyq");
     has!(refused_text, "remove failed:", "uncommitted changes");
     assert!(isf!(&alpha, "src/a.txt"));
     wr!(alpha.join("src/a.txt"), "v1\n");
-
     teardown!(&repo, &["alpha"]);
 }
-
 #[test]
 fn copy_directories_and_glob_patterns_cli() {
     let (_sandbox, repo) = setup!("copyglob");
@@ -545,18 +492,15 @@ fn copy_directories_and_glob_patterns_cli() {
     files!(&first, "secrets/top.json" => "top\n", "secrets/deep/one/a.json" => "a\n");
     check!(same!(&first, "secrets/deep/two/b.json", "b\n"), clean!(&first));
     assert!(gone!(first.join("secrets/deep/two/c.txt")));
-
     wr_files!(&repo, ".env.local" => "A=2\n", "secrets/config/app.toml" => "app=2\n");
     let second = pb!(st!(&repo, &["new", "glob2"]));
     files!(&second, ".env.local" => "A=2\n", "secrets/config/app.toml" => "app=2\n");
     files!(&first, ".env.local" => "A=1\n", "secrets/config/app.toml" => "app=1\n");
     teardown!(&repo, &["glob1", "glob2"]);
 }
-
 #[test]
 fn gc_cleans_interrupted_create_branches_cli() {
     use supertree_core::model::CreatingMeta;
-
     let (_sandbox, repo) = setup!("orphan");
     let state = repo.join(".git/supertree");
     init_ok!(&repo, "1", WARM, &[]);
@@ -564,7 +508,6 @@ fn gc_cleans_interrupted_create_branches_cli() {
     let keeper = pb!(st!(&repo, &["new", "keeper"]));
     let keeper_marker = CreatingMeta::load(&state.join("clones/keeper/creating")).unwrap();
     check!(keeper_marker.branch == "keeper", keeper_marker.head == c1);
-
     commit_file!(&repo, "src/a.txt", "v2\n", "c2");
     let c2 = gt!(&repo, &["rev-parse", "HEAD"]);
     assert!(git!(&repo, &["branch", "orphan", &c1]).status.success());
@@ -583,7 +526,6 @@ fn gc_cleans_interrupted_create_branches_cli() {
     assert!(git!(&repo, &["branch", "corrupt", &c1]).status.success());
     mkdirs!(&state, "clones/corrupt");
     wr!(state.join("clones/corrupt/creating"), "corrupt marker\n");
-
     has!(st!(&repo, &["gc"]), "checked");
     check!(branches!(&repo, "orphan").is_empty(), rev_is!(&repo, "moved", &c2));
     check!(rev_is!(&repo, "main", &c2), rev_is!(&repo, "corrupt", &c1));
@@ -591,10 +533,8 @@ fn gc_cleans_interrupted_create_branches_cli() {
         assert!(gone!(state.join("clones").join(name)), "stale state {name} was not removed");
     }
     check!(on_branch!(&keeper, "keeper"), clean!(&keeper), isf!(&state, "clones/keeper/meta"));
-
     teardown!(&repo, &["keeper"]);
 }
-
 #[test]
 fn service_install_status_uninstall_and_maintain_cli() {
     let (sandbox, repo) = setup!("service");
@@ -640,13 +580,11 @@ fn service_install_status_uninstall_and_maintain_cli() {
     has!(ste!(&repo, &["service", "status"], &envs), "service not installed");
     let expected = if cfg!(target_os = "macos") { "bootout" } else { "disable --now" };
     assert!(rd!(&command_log).contains(expected));
-
     has!(st!(&repo, &["maintain", "--refresh"]), "golden up to date");
     commit_file!(&repo, "src/a.txt", "v2\n", "c2");
     has!(st!(&repo, &["maintain", "--refresh"]), "refreshed golden gen 2");
     ok!(&repo, &["deinit"]);
 }
-
 #[test]
 fn packed_repo_background_refill_cli() {
     let (_sandbox, repo) = setup!("packed-refill");

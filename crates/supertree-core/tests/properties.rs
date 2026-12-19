@@ -221,6 +221,34 @@ fn copy_tree(source: &Path, target: &Path) -> Res<()> {
     }
     Ok(())
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    EnsureVolume,
+    TeardownVolume,
+    GoldenBegin,
+    GoldenSeal,
+    GoldenDiscard,
+    GoldenDestroy,
+    GoldenCleanupAll,
+    CloneCreateCold,
+    CloneActivate,
+    CloneMount,
+    CloneAbort,
+    CloneRelocate,
+    TrashSettle,
+    TrashRestore,
+    TrashDelete,
+    CloneFork,
+    PoolCreate,
+    PoolClaim,
+    PoolCleanup,
+    CleanupPoolStrays,
+    CheckpointCreate,
+    CheckpointRestore,
+    CheckpointDelete,
+    CheckpointCleanupClone,
+    CheckpointCleanupAll,
+}
 struct SimBackend {
     fail_pool_claim: Cell<bool>,
     fail_relocate_calls: Cell<u32>,
@@ -229,6 +257,8 @@ struct SimBackend {
     volume_mounted: Cell<bool>,
     settle_calls: Cell<u32>,
     fail_checkpoint_restore: Cell<bool>,
+    fault: Cell<Option<Fault>>,
+    fault_after: Cell<bool>,
 }
 impl SimBackend {
     fn new() -> Self {
@@ -240,7 +270,35 @@ impl SimBackend {
             volume_mounted: Cell::new(true),
             settle_calls: Cell::new(0),
             fail_checkpoint_restore: Cell::new(false),
+            fault: Cell::new(None),
+            fault_after: Cell::new(false),
         }
+    }
+    fn arm(&self, fault: Fault, after: bool) {
+        assert!(self.fault.get().is_none());
+        self.fault.set(Some(fault));
+        self.fault_after.set(after);
+    }
+    fn take_fault(&self, fault: Fault) -> Option<bool> {
+        if self.fault.get() != Some(fault) {
+            return None;
+        }
+        let after = self.fault_after.replace(false);
+        self.fault.set(None);
+        Some(after)
+    }
+    fn begin_fault(&self, fault: Fault) -> Res<Option<bool>> {
+        let after = self.take_fault(fault);
+        if after == Some(false) {
+            return fail(format!("simulated {fault:?} failure"));
+        }
+        Ok(after)
+    }
+    fn finish_fault(&self, fault: Fault, after: Option<bool>) -> Res<()> {
+        if after == Some(true) {
+            return fail(format!("simulated {fault:?} failure after mutation"));
+        }
+        Ok(())
     }
 }
 impl SimBackend {
@@ -284,19 +342,22 @@ impl Backend for SimBackend {
     fn name(&self) -> &'static str { "sim" }
     fn prepare_volume(&self, repo: &Repo, _config: &Config) -> Res<()> { self.ensure_volume(repo) }
     fn ensure_volume(&self, repo: &Repo) -> Res<()> {
+        let after = self.begin_fault(Fault::EnsureVolume)?;
         create_dir(&repo.clone_root)?;
         self.volume_mounted.set(true);
-        Ok(())
+        self.finish_fault(Fault::EnsureVolume, after)
     }
     fn volume_available(&self, _repo: &Repo) -> bool { self.volume_mounted.get() }
     fn teardown_volume(&self, _repo: &Repo) -> Res<()> {
+        let after = self.begin_fault(Fault::TeardownVolume)?;
         self.volume_mounted.set(false);
-        Ok(())
+        self.finish_fault(Fault::TeardownVolume, after)
     }
     fn golden_begin(&self, repo: &Repo, _: &Config, g: u32, fresh: bool) -> Res<GoldenStart> {
         if self.fail_golden_begin.replace(false) {
             return fail("simulated golden begin failure");
         }
+        let after = self.begin_fault(Fault::GoldenBegin)?;
         let parent = repo.clone_root.join(".sim-golden");
         create_dir(&parent)?;
         let path = Self::golden_dir(repo, g);
@@ -307,41 +368,57 @@ impl Backend for SimBackend {
         } else {
             create_dir(&path)?;
         }
+        self.finish_fault(Fault::GoldenBegin, after)?;
         Ok(GoldenStart { root: path, derived })
     }
-    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> { Ok(()) }
+    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
+        let after = self.begin_fault(Fault::GoldenSeal)?;
+        self.finish_fault(Fault::GoldenSeal, after)
+    }
     fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
-        remove_dir_if_exists(&Self::golden_dir(repo, generation))
+        let after = self.begin_fault(Fault::GoldenDiscard)?;
+        remove_dir_if_exists(&Self::golden_dir(repo, generation))?;
+        self.finish_fault(Fault::GoldenDiscard, after)
     }
     fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()> {
-        remove_dir_if_exists(&Self::golden_dir(repo, generation))
+        let after = self.begin_fault(Fault::GoldenDestroy)?;
+        remove_dir_if_exists(&Self::golden_dir(repo, generation))?;
+        self.finish_fault(Fault::GoldenDestroy, after)
     }
     fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        remove_dir_if_exists(&repo.clone_root.join(".sim-golden"))
+        let after = self.begin_fault(Fault::GoldenCleanupAll)?;
+        remove_dir_if_exists(&repo.clone_root.join(".sim-golden"))?;
+        self.finish_fault(Fault::GoldenCleanupAll, after)
     }
     fn clone_create_cold(&self, repo: &Repo, g: u32, _: &str, target: &Path) -> Res<()> {
-        copy_tree(&Self::golden_dir(repo, g), target)
+        let after = self.begin_fault(Fault::CloneCreateCold)?;
+        copy_tree(&Self::golden_dir(repo, g), target)?;
+        self.finish_fault(Fault::CloneCreateCold, after)
     }
     fn clone_activate(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> Res<()> {
         if self.fail_activate.replace(false) {
             return fail("simulated activate failure");
         }
+        let after = self.begin_fault(Fault::CloneActivate)?;
         if !target_mount.is_dir() {
             return fail(format!("sim clone mount missing: {}", target_mount.display()));
         }
-        Ok(())
+        self.finish_fault(Fault::CloneActivate, after)
     }
     fn clone_mount(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> Res<()> {
+        let after = self.begin_fault(Fault::CloneMount)?;
         if !target_mount.is_dir() {
             return fail(format!("sim clone mount missing: {}", target_mount.display()));
         }
-        Ok(())
+        self.finish_fault(Fault::CloneMount, after)
     }
     fn clone_attached(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> bool {
         self.volume_mounted.get() && target_mount.is_dir()
     }
     fn clone_abort(&self, _repo: &Repo, _name: &str, target_mount: &Path, _force: bool) -> Res<()> {
-        remove_dir_if_exists(target_mount)
+        let after = self.begin_fault(Fault::CloneAbort)?;
+        remove_dir_if_exists(target_mount)?;
+        self.finish_fault(Fault::CloneAbort, after)
     }
     fn clone_relocate(&self, _repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
         let failures = self.fail_relocate_calls.get();
@@ -349,30 +426,41 @@ impl Backend for SimBackend {
             self.fail_relocate_calls.set(failures - 1);
             return fail("simulated relocate failure");
         }
+        let after = self.begin_fault(Fault::CloneRelocate)?;
         fs::rename(from_mount, to_mount)
-            .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))
+            .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))?;
+        self.finish_fault(Fault::CloneRelocate, after)
     }
     fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
+        let after = self.begin_fault(Fault::TrashSettle)?;
         self.settle_calls.set(self.settle_calls.get() + 1);
-        Ok(())
+        self.finish_fault(Fault::TrashSettle, after)
     }
     fn trash_restore(&self, _: &Repo, _: &str, mount: &Path, hidden: &Path, _: bool) -> Res<()> {
+        let after = self.begin_fault(Fault::TrashRestore)?;
         if !hidden.exists() {
             return fail(format!("sim trash storage missing: {}", hidden.display()));
         }
         if mount.exists() {
             return fail(format!("sim restore target exists: {}", mount.display()));
         }
-        fs::rename(hidden, mount).map_err(|e| format!("restore sim storage: {e}"))
+        fs::rename(hidden, mount).map_err(|e| format!("restore sim storage: {e}"))?;
+        self.finish_fault(Fault::TrashRestore, after)
     }
     fn trash_delete(&self, _repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
-        remove_dir_if_exists(hidden_mount)
+        let after = self.begin_fault(Fault::TrashDelete)?;
+        remove_dir_if_exists(hidden_mount)?;
+        self.finish_fault(Fault::TrashDelete, after)
     }
     fn clone_fork(&self, _: &Repo, _: &str, source: &Path, _: &str, target: &Path) -> Res<()> {
-        copy_tree(source, target)
+        let after = self.begin_fault(Fault::CloneFork)?;
+        copy_tree(source, target)?;
+        self.finish_fault(Fault::CloneFork, after)
     }
     fn pool_create(&self, repo: &Repo, golden: &GoldenMeta, _: u32, slot: &Path) -> Res<()> {
-        copy_tree(&Self::golden_dir(repo, golden.generation), slot)
+        let after = self.begin_fault(Fault::PoolCreate)?;
+        copy_tree(&Self::golden_dir(repo, golden.generation), slot)?;
+        self.finish_fault(Fault::PoolCreate, after)
     }
     fn pool_slot_live(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> bool {
         slot_mount.is_dir()
@@ -381,21 +469,25 @@ impl Backend for SimBackend {
         if self.fail_pool_claim.replace(false) {
             return Ok(false);
         }
+        let after = self.begin_fault(Fault::PoolClaim)?;
         let source = repo.clone_root.join(format!(".supertree-pool-{slot}"));
-        match fs::rename(&source, target_mount) {
-            Ok(()) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        let claimed = fs::rename(&source, target_mount).is_ok();
+        self.finish_fault(Fault::PoolClaim, after)?;
+        Ok(claimed)
     }
     fn pool_cleanup(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
-        remove_dir_if_exists(slot_mount)
+        let after = self.begin_fault(Fault::PoolCleanup)?;
+        remove_dir_if_exists(slot_mount)?;
+        self.finish_fault(Fault::PoolCleanup, after)
     }
     fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 { tree_bytes(mount) }
     fn checkpoint_create(&self, _: &Repo, _: &str, mount: &Path, dir: &Path, _: &str) -> Res<()> {
+        let after = self.begin_fault(Fault::CheckpointCreate)?;
         if !mount.is_dir() {
             return fail("sim clone mount missing for checkpoint");
         }
-        copy_tree(mount, &dir.join("tree"))
+        copy_tree(mount, &dir.join("tree"))?;
+        self.finish_fault(Fault::CheckpointCreate, after)
     }
     fn checkpoint_restore(
         &self,
@@ -409,6 +501,8 @@ impl Backend for SimBackend {
         if self.fail_checkpoint_restore.replace(false) {
             return fail("simulated checkpoint restore failure");
         }
+        let after = self.begin_fault(Fault::CheckpointRestore)?;
+        self.finish_fault(Fault::CheckpointRestore, after)?;
         let saved = checkpoint_dir.join("tree");
         if !saved.is_dir() {
             return fail("sim checkpoint tree missing");
@@ -431,11 +525,20 @@ impl Backend for SimBackend {
         }
     }
     fn checkpoint_delete(&self, _: &Repo, _: &str, dir: &Path, _: &str) -> Res<()> {
-        remove_dir_if_exists(&dir.join("tree"))
+        let after = self.begin_fault(Fault::CheckpointDelete)?;
+        remove_dir_if_exists(&dir.join("tree"))?;
+        self.finish_fault(Fault::CheckpointDelete, after)
     }
-    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> { Ok(()) }
-    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> { Ok(()) }
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
+        let after = self.begin_fault(Fault::CheckpointCleanupClone)?;
+        self.finish_fault(Fault::CheckpointCleanupClone, after)
+    }
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
+        let after = self.begin_fault(Fault::CheckpointCleanupAll)?;
+        self.finish_fault(Fault::CheckpointCleanupAll, after)
+    }
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
+        let after = self.begin_fault(Fault::CleanupPoolStrays)?;
         let entries = match fs::read_dir(&repo.clone_root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -448,7 +551,7 @@ impl Backend for SimBackend {
                 remove_dir_if_exists(&entry.path())?;
             }
         }
-        Ok(())
+        self.finish_fault(Fault::CleanupPoolStrays, after)
     }
 }
 struct SimTasks;
@@ -1350,4 +1453,205 @@ fn service_rendering_and_validation_property() {
         assert!(service::render_systemd_timer(&invalid).is_err()); let newline = spec(&key,
         "/bin/x\n", "/tmp", false, 60, None); assert!(newline.validate().is_err());
     );
+}
+
+#[test]
+#[rustfmt::skip]
+fn dst_fault_injection_all_backend_ops_property() {
+    fn fault_err(error: &str) { assert!(error.contains("simulated"), "unexpected error: {error}"); }
+    let cases: &[(Fault, bool)] = &[
+        (Fault::EnsureVolume, false), (Fault::EnsureVolume, true), (Fault::TeardownVolume, false), (Fault::TeardownVolume, true),
+        (Fault::GoldenBegin, false), (Fault::GoldenBegin, true), (Fault::GoldenSeal, false), (Fault::GoldenSeal, true),
+        (Fault::GoldenDiscard, false), (Fault::GoldenDiscard, true), (Fault::GoldenDestroy, false), (Fault::GoldenDestroy, true),
+        (Fault::GoldenCleanupAll, false), (Fault::GoldenCleanupAll, true), (Fault::CloneCreateCold, false),
+        (Fault::CloneCreateCold, true), (Fault::CloneActivate, false), (Fault::CloneMount, false), (Fault::CloneAbort, false),
+        (Fault::CloneAbort, true), (Fault::CloneRelocate, false), (Fault::TrashSettle, false), (Fault::TrashSettle, true),
+        (Fault::TrashRestore, false), (Fault::TrashDelete, false), (Fault::TrashDelete, true), (Fault::CloneFork, false),
+        (Fault::CloneFork, true), (Fault::PoolCreate, false), (Fault::PoolCreate, true), (Fault::PoolClaim, false),
+        (Fault::PoolCleanup, false), (Fault::PoolCleanup, true), (Fault::CleanupPoolStrays, false),
+        (Fault::CleanupPoolStrays, true), (Fault::CheckpointCreate, false), (Fault::CheckpointCreate, true),
+        (Fault::CheckpointRestore, false), (Fault::CheckpointDelete, false), (Fault::CheckpointDelete, true),
+        (Fault::CheckpointCleanupClone, false), (Fault::CheckpointCleanupClone, true), (Fault::CheckpointCleanupAll, false),
+        (Fault::CheckpointCleanupAll, true), ];
+    let opts = |pool: Option<u32>, warm: Vec<WarmStep>| BuildOptions { pool_depth: pool, warm_steps: Some(warm), ..Default::default() };
+    for &(fault, after) in cases {
+        let label = format!("dst-fault-{fault:?}-{after}"); let armed = |b: &SimBackend| b.arm(fault, after);
+        match fault { Fault::EnsureVolume => {
+                let (_root, repo, backend) = sim_setup(&label, 1); armed(&backend);
+                let err = clone::new_clone(&repo, &backend, &SimTasks, "ev", None).unwrap_err(); fault_err(&err);
+                assert!(backend.fault.get().is_none()); assert_invariants(&repo, &backend); }
+            Fault::TeardownVolume => {
+                let (_root, repo, backend) = sim_setup(&label, 1); armed(&backend);
+                let err = golden::deinit(&repo, &backend).unwrap_err(); fault_err(&err); assert!(backend.fault.get().is_none());
+                golden::deinit(&repo, &backend).unwrap(); check!(!repo.state_dir.exists(); !repo.clone_root.exists());
+            } Fault::GoldenBegin | Fault::GoldenDiscard | Fault::GoldenSeal => {
+                let root = TempRoot::new(&label); let repo = init_repo(&root); let backend = SimBackend::new();
+                if fault == Fault::GoldenSeal {
+                    init_sim(&repo, 1); clone_ok(&repo, &backend, "keep", None);
+                    commit_file(&repo.main_root, "src/a.txt", "v2\n", "c2"); armed(&backend);
+                    fault_err(&golden::refresh(&repo, &backend, BuildOptions::default()).unwrap_err());
+                    assert!(backend.fault.get().is_none()); assert_eq!(gen_of(&repo), 1); assert_invariants(&repo, &backend);
+                    golden::refresh(&repo, &backend, BuildOptions::default()).unwrap(); assert_invariants(&repo, &backend);
+                } else { armed(&backend);
+                    let warm = if fault == Fault::GoldenDiscard { vec![WarmStep::command("exit 7")] } else { vec![WarmStep::command(WARM)] };
+                    let err = golden::init(&repo, &backend, opts(Some(1), warm)).unwrap_err();
+                    if fault == Fault::GoldenDiscard { assert!(err.contains("warm step failed")); } else { fault_err(&err); }
+                    assert!(backend.fault.get().is_none()); check!(!repo.state_dir.exists(); !repo.clone_root.exists());
+                    golden::init(&repo, &backend, opts(Some(1), vec![WarmStep::command(WARM)])).unwrap();
+                    assert_invariants(&repo, &backend); } } Fault::GoldenDestroy => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "keep", None);
+                commit_file(&repo.main_root, "src/a.txt", "v2\n", "c2"); armed(&backend);
+                fault_err(&golden::refresh(&repo, &backend, BuildOptions::default()).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert_eq!(gen_of(&repo), 2);
+                let next = clone_ok(&repo, &backend, "after", None); assert!(next.is_dir()); assert_invariants(&repo, &backend);
+            } Fault::GoldenCleanupAll | Fault::CleanupPoolStrays | Fault::CheckpointCleanupAll => {
+                let (_root, repo, backend) = sim_setup(&label, 1); armed(&backend);
+                fault_err(&golden::deinit(&repo, &backend).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert!(repo.state_dir.exists());
+                golden::deinit(&repo, &backend).unwrap(); check!(!repo.state_dir.exists(); !repo.clone_root.exists());
+            } Fault::CloneCreateCold | Fault::CloneActivate | Fault::CloneAbort => {
+                let (_root, repo, backend) = sim_setup(&label, 1);
+                if matches!(fault, Fault::CloneCreateCold | Fault::CloneActivate | Fault::CloneAbort) { backend.fail_pool_claim.set(true); }
+                if fault == Fault::CloneAbort { backend.fail_activate.set(true); } armed(&backend);
+                let err = clone::new_clone(&repo, &backend, &SimTasks, "cold", None).unwrap_err();
+                if fault == Fault::CloneAbort { assert!(err.contains("activate")); } else { fault_err(&err); }
+                assert!(backend.fault.get().is_none()); if fault == Fault::CloneAbort {
+                    assert!(repo.clone_dir("cold").exists()); assert!(!repo.admin_dir(&repo.admin_name("cold")).exists());
+                    let report = gc::run(&repo, &backend).unwrap(); assert_eq!(report.stale_clones, 1);
+                    check!(!repo.clone_dir("cold").exists(); !repo.clone_mount("cold").exists()); assert_no_branch(&repo, "cold");
+                    pool::refill_try(&repo, &backend).unwrap(); } else {
+                    check!(!repo.clone_dir("cold").exists(); !repo.clone_mount("cold").exists());
+                    check!(!repo.admin_dir(&repo.admin_name("cold")).exists()); assert_no_branch(&repo, "cold");
+                }
+                let wt = clone_ok(&repo, &backend, "cold", None); assert!(wt.is_dir()); assert_invariants(&repo, &backend);
+            } Fault::CloneMount => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "m", None); armed(&backend);
+                fault_err(&clone::mount(&repo, &backend, None).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert_invariants(&repo, &backend);
+                clone::mount(&repo, &backend, None).unwrap(); assert_invariants(&repo, &backend); }
+            Fault::CloneRelocate => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "rel", None); armed(&backend);
+                fault_err(&rm(&repo, &backend, "rel", false, false).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert!(repo.clone_dir("rel").join("meta").is_file());
+                check!(repo.clone_mount("rel").is_dir(); admin_path(&repo, "rel").is_dir());
+                assert!(trash::list(&repo).unwrap().is_empty()); assert_invariants(&repo, &backend);
+                rm_ok(&repo, &backend, "rel"); assert_invariants(&repo, &backend); }
+            Fault::TrashSettle => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "settle", None);
+                trash::remove(&repo, &backend, &NoopTasks, "settle", false, false).unwrap();
+                let entry = repo.trash_dir().join(&trash::list(&repo).unwrap()[0].id); armed(&backend);
+                fault_err(&trash::settle_entry(&repo, &backend, &entry).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert!(entry.is_dir()); assert_invariants(&repo, &backend);
+                trash::settle_entry(&repo, &backend, &entry).unwrap(); restore_ok(&repo, &backend, "settle");
+                assert_invariants(&repo, &backend); } Fault::TrashRestore => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "tr", None);
+                trash::remove(&repo, &backend, &NoopTasks, "tr", false, false).unwrap(); armed(&backend);
+                fault_err(&trash::restore(&repo, &backend, "tr").unwrap_err());
+                assert!(backend.fault.get().is_none()); assert_eq!(trash::list(&repo).unwrap().len(), 1);
+                assert_invariants(&repo, &backend); restore_ok(&repo, &backend, "tr"); assert_invariants(&repo, &backend);
+            } Fault::TrashDelete => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "td", None);
+                trash::remove(&repo, &backend, &NoopTasks, "td", false, false).unwrap(); armed(&backend);
+                fault_err(&trash::empty(&repo, &backend).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert_eq!(trash::list(&repo).unwrap().len(), 1);
+                empty_trash(&repo, &backend); assert!(trash::list(&repo).unwrap().is_empty()); assert_invariants(&repo, &backend);
+            } Fault::CloneFork => {
+                let (_root, repo, backend) = sim_setup(&label, 1); let source = clone_ok(&repo, &backend, "src", None);
+                assert!(source.is_dir()); armed(&backend);
+                fault_err(&clone::fork_clone(&repo, &backend, "src", "forked", Some("fc")).unwrap_err());
+                assert!(backend.fault.get().is_none());
+                check!(!repo.clone_dir("fc").exists(); !repo.clone_mount("fc").exists());
+                check!(!admin_path(&repo, "fc").exists()); assert_no_branch(&repo, "forked");
+                let wt = clone::fork_clone(&repo, &backend, "src", "forked", Some("fc")).unwrap();
+                assert!(wt.is_dir()); assert_invariants(&repo, &backend); } Fault::PoolCreate => {
+                let (_root, repo, backend) = sim_setup(&label, 1);
+                let config = Config::load(&repo.config_path()).unwrap(); let golden = golden_meta(&repo, 1);
+                pool::remove_all(&repo, &backend).unwrap(); armed(&backend);
+                fault_err(&pool::fill_blocking(&repo, &backend, &config, &golden).unwrap_err());
+                assert!(backend.fault.get().is_none());
+                check!(!repo.pool_slot_dir(1).exists(); !repo.clone_root.join(".supertree-pool-1").exists());
+                pool::fill_blocking(&repo, &backend, &config, &golden).unwrap(); assert_invariants(&repo, &backend);
+            } Fault::PoolClaim => {
+                let (_root, repo, backend) = sim_setup(&label, 1); armed(&backend);
+                fault_err(&clone::new_clone(&repo, &backend, &SimTasks, "claim", None).unwrap_err());
+                assert!(backend.fault.get().is_none());
+                check!(!repo.clone_dir("claim").exists(); !repo.clone_mount("claim").exists());
+                check!(!admin_path(&repo, "claim").exists()); assert_no_branch(&repo, "claim");
+                let wt = clone_ok(&repo, &backend, "claim", None); assert!(wt.is_dir()); assert_invariants(&repo, &backend);
+            } Fault::PoolCleanup => { let (_root, repo, backend) = sim_setup(&label, 1);
+                let config = Config::load(&repo.config_path()).unwrap(); let golden = golden_meta(&repo, 1);
+                pool::remove_all(&repo, &backend).unwrap(); armed(&backend);
+                fault_err(&pool::fill_blocking(&repo, &backend, &config, &golden).unwrap_err());
+                assert!(backend.fault.get().is_none());
+                pool::fill_blocking(&repo, &backend, &config, &golden).unwrap(); assert_invariants(&repo, &backend);
+            } Fault::CheckpointCreate => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "cp", None); armed(&backend);
+                fault_err(&checkpoints::create(&repo, &backend, "cp", Some("one")).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert!(checkpoints::list(&repo, "cp").unwrap().is_empty());
+                assert_eq!(checkpoints::create(&repo, &backend, "cp", Some("one")).unwrap().label, "one");
+                assert_eq!(checkpoints::list(&repo, "cp").unwrap().len(), 1); assert_invariants(&repo, &backend);
+            } Fault::CheckpointDelete | Fault::CheckpointCleanupClone => {
+                let (_root, repo, backend) = sim_setup(&label, 1); clone_ok(&repo, &backend, "cp", None);
+                let cp = checkpoints::create(&repo, &backend, "cp", Some("one")).unwrap(); armed(&backend);
+                if fault == Fault::CheckpointDelete {
+                    fault_err(&checkpoints::drop_checkpoint(&repo, &backend, "cp", &cp.id).unwrap_err());
+                    assert!(backend.fault.get().is_none());
+                    checkpoints::drop_checkpoint(&repo, &backend, "cp", &cp.id).unwrap();
+                    assert!(checkpoints::list(&repo, "cp").unwrap().is_empty()); } else {
+                    fault_err(&checkpoints::delete_all(&repo, &backend, "cp").unwrap_err());
+                    assert!(backend.fault.get().is_none()); assert!(checkpoints::list(&repo, "cp").unwrap().is_empty());
+                    checkpoints::delete_all(&repo, &backend, "cp").unwrap(); }
+                assert!(checkpoints::list(&repo, "cp").unwrap().is_empty()); assert_invariants(&repo, &backend);
+            } Fault::CheckpointRestore => {
+                let (_root, repo, backend) = sim_setup(&label, 1); let wt = clone_ok(&repo, &backend, "rw", None);
+                write_str(wt.join("src/a.txt"), "before\n");
+                let cp = checkpoints::create(&repo, &backend, "rw", None).unwrap();
+                write_str(wt.join("src/a.txt"), "after\n"); armed(&backend);
+                fault_err(&checkpoints::rewind(&repo, &backend, "rw", &cp.id, false).unwrap_err());
+                assert!(backend.fault.get().is_none()); assert_file(wt.join("src/a.txt"), "after\n");
+                assert_admin_matches(&repo, "rw"); checkpoints::rewind(&repo, &backend, "rw", &cp.id, false).unwrap();
+                assert_file(wt.join("src/a.txt"), "before\n"); assert_invariants(&repo, &backend); }
+        } }
+}
+
+#[test]
+#[rustfmt::skip]
+fn dst_swarm_faults_recover_and_are_deterministic_property() {
+    fn after_ok(f: Fault) -> bool { matches!(f, Fault::EnsureVolume | Fault::TeardownVolume | Fault::GoldenBegin | Fault::GoldenSeal | Fault::GoldenDiscard | Fault::GoldenDestroy | Fault::GoldenCleanupAll | Fault::CloneCreateCold | Fault::CloneActivate | Fault::CloneAbort | Fault::TrashSettle | Fault::TrashDelete | Fault::CloneFork | Fault::PoolCreate | Fault::PoolCleanup | Fault::CleanupPoolStrays | Fault::CheckpointCreate | Fault::CheckpointDelete | Fault::CheckpointCleanupClone | Fault::CheckpointCleanupAll) }
+    fn trace_state(repo: &Repo, backend: &SimBackend) -> String {
+        let clones: Vec<String> = clone::list(repo, backend).unwrap().into_iter().map(|i| format!("{}:{}:{}", i.meta.name, i.meta.branch, i.mounted)).collect();
+        let trash: Vec<String> = { let mut v: Vec<String> = trash::list(repo).unwrap().into_iter().map(|i| i.entry.name).collect(); v.sort(); v };
+        let branches = git::run(&repo.main_root, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap();
+        let branches: Vec<String> = { let mut v: Vec<String> = branches.lines().map(str::to_string).collect(); v.sort(); v };
+        format!("g={};s={:?};c={:?};t={:?};b={:?}", gen_of(repo), clones, trash, branches, repo.clone_root.join(".sim-golden").exists())
+    } let run = |seed: u64| -> Vec<String> {
+        let _root = TempRoot::new(&format!("dst-swarm-{seed:x}")); let repo = init_repo(&_root); let backend = SimBackend::new();
+        init_sim(&repo, 2); assert_invariants(&repo, &backend);
+        let mut rng = Rng(seed); let mut trace = vec![format!("seed={seed}"), trace_state(&repo, &backend)]; let mut counter = 0u32;
+        for step in 0..20u32 { let op = rng.below(10); let inject = rng.below(100) < 65;
+            let faults: &[Fault] = match op { 0 => &[Fault::EnsureVolume, Fault::PoolClaim, Fault::CloneCreateCold, Fault::CloneActivate, Fault::CloneAbort], 1 => &[Fault::EnsureVolume, Fault::CloneRelocate], 2 => &[Fault::EnsureVolume, Fault::TrashRestore], 3 => &[Fault::EnsureVolume, Fault::CheckpointCreate], 4 => &[Fault::EnsureVolume, Fault::CheckpointRestore], 5 => &[Fault::EnsureVolume, Fault::CheckpointDelete], 6 => &[Fault::EnsureVolume, Fault::GoldenBegin, Fault::GoldenSeal, Fault::GoldenDestroy], 7 => &[Fault::EnsureVolume, Fault::TrashDelete], 8 => &[Fault::EnsureVolume, Fault::TrashSettle, Fault::PoolCleanup], _ => &[Fault::PoolCreate, Fault::PoolCleanup] };
+            let (injected, after) = if inject { let f = *rng.pick(faults); let a = after_ok(f) && rng.below(2) == 0; backend.arm(f, a); (format!("{f:?}:{a}"), a) } else { ("none".to_string(), false) }; let _ = after;
+            let mut skipped = false; let clones = clone::list(&repo, &backend).unwrap(); let result: Res<()> = match op {
+                0 => { counter += 1; clone::new_clone(&repo, &backend, &SimTasks, &format!("b{seed:x}-{counter}"), Some(&format!("c{seed:x}-{counter}"))).map(|_| ()) }
+                1 => if let Some(i) = clones.get(rng.below(clones.len().max(1) as u64) as usize) { let del = rng.below(2) == 0; trash::remove(&repo, &backend, &NoopTasks, &i.meta.name, true, del) } else { skipped = true; Ok(()) },
+                2 => if let Some(item) = trash::list(&repo).unwrap().first() { trash::restore(&repo, &backend, &item.id).map(|_| ()) } else { skipped = true; Ok(()) },
+                3 => if let Some(i) = clones.get(rng.below(clones.len().max(1) as u64) as usize) { checkpoints::create(&repo, &backend, &i.meta.name, None).map(|_| ()) } else { skipped = true; Ok(()) },
+                4 => if let Some(i) = clones.get(rng.below(clones.len().max(1) as u64) as usize) { let cps = checkpoints::list(&repo, &i.meta.name).unwrap(); if let Some(cp) = cps.first() { checkpoints::rewind(&repo, &backend, &i.meta.name, &cp.id, false) } else { skipped = true; Ok(()) } } else { skipped = true; Ok(()) },
+                5 => if let Some(i) = clones.get(rng.below(clones.len().max(1) as u64) as usize) { let cps = checkpoints::list(&repo, &i.meta.name).unwrap(); if let Some(cp) = cps.first() { checkpoints::drop_checkpoint(&repo, &backend, &i.meta.name, &cp.id) } else { skipped = true; Ok(()) } } else { skipped = true; Ok(()) },
+                6 => { commit_file(&repo.main_root, "src/a.txt", &format!("v{step}-{seed}\n"), "dst"); golden::refresh(&repo, &backend, BuildOptions::default()).map(|_| ()) }
+                7 => trash::empty(&repo, &backend).map(|_| ()),
+                8 => gc::run(&repo, &backend).map(|_| ()), _ => pool::refill_try(&repo, &backend),
+            };
+            let consumed = backend.fault.get().is_none(); backend.fault.set(None); backend.fault_after.set(false);
+            trace.push(format!("{step}:op={op}:f={injected}:skip={skipped}:ok={}:used={consumed}", result.is_ok()));
+            if let Err(e) = pool::refill_try(&repo, &backend) { panic!("seed={seed} step={step} refill recovery failed: {e}") }
+            if let Err(e) = gc::run(&repo, &backend) { panic!("seed={seed} step={step} gc recovery failed: {e}") }
+            assert_invariants(&repo, &backend); trace.push(trace_state(&repo, &backend)); }
+        for i in clone::list(&repo, &backend).unwrap() { trash::remove(&repo, &backend, &NoopTasks, &i.meta.name, true, true).unwrap(); }
+        trash::empty(&repo, &backend).unwrap(); golden::deinit(&repo, &backend).unwrap();
+        check!(!repo.state_dir.exists(); !repo.clone_root.exists()); trace.push("deinitialized".to_string()); trace
+    };
+    for seed in [0x0000_0000_0000_0001u64, 0x1234_5678_9abc_def0u64, 0xdead_beef_cafe_babeu64, 0xffff_ffff_ffff_ffffu64] {
+        let first = run(seed); let second = run(seed); assert_eq!(first, second, "non-deterministic DST trace for seed={seed:#x}");
+        assert!(first.len() > 40, "missing trace steps for seed={seed:#x}"); }
 }

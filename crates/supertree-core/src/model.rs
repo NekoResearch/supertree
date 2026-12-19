@@ -2,12 +2,10 @@
 use std::path::Path;
 use crate::{git, util::{Res, fail, fingerprint_step, kv_one, kv_optional_u32, kv_read, kv_u32,
     kv_u64, kv_write, validate_line}};
-
 pub const POOL_DEPTH_MAX: u32 = 16; pub const WARM_STEPS_MAX: usize = 64;
 pub const WATCH_PATHS_MAX: usize = 64; pub const COPY_PATHS_MAX: usize = 64;
 pub const COPY_PATH_DEPTH_MAX: u32 = 64; pub const TRASH_KEEP_DAYS_DEFAULT: u32 = 7;
 pub const TRASH_KEEP_DAYS_MAX: u32 = 3650;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WarmStep { pub command: String, pub watch: Vec<String> }
 impl WarmStep { pub fn command(command: impl Into<String>) -> Self {
@@ -15,7 +13,6 @@ impl WarmStep { pub fn command(command: impl Into<String>) -> Self {
     pub fn with_watch(command: impl Into<String>, watch: &[&str]) -> Self {
         Self { command: command.into(), watch: watch.iter().map(|p| (*p).to_string()).collect() } }
     pub fn fingerprint(&self) -> String { fingerprint_step(&self.command, &self.watch) } }
-
 #[derive(Clone, Debug)] pub struct Config {
     pub base: String, pub image_size: String, pub pool_depth: u32, pub warm_steps: Vec<WarmStep>,
     pub copy_paths: Vec<String>, pub trash_keep_days: u32, }
@@ -46,7 +43,6 @@ impl Config { pub fn load(path: &Path) -> Res<Self> { assert!(path.is_absolute()
             pairs.extend(step.watch.iter().map(|w| ("watch", w.clone()))); }
         pairs.extend(self.copy_paths.iter().map(|p| ("copy", p.clone())));
         kv_write(path, &pairs) } }
-
 pub fn validate_pool_depth(depth: u32) -> Res<()> {
     crate::ensure!((1..=POOL_DEPTH_MAX).contains(&depth),
         "pool depth must be between 1 and {POOL_DEPTH_MAX}"); Ok(()) }
@@ -72,7 +68,6 @@ pub fn validate_copy_paths(paths: &[String]) -> Res<()> {
             crate::ensure!(index < COPY_PATH_DEPTH_MAX as usize,
                 "copy path must be at most {COPY_PATH_DEPTH_MAX} components: {value}");
         } } Ok(()) }
-
 fn generation_field(p: &[(String, String)], k: &str, label: &str) -> Res<u32> {
     let g = kv_u32(p, k)?; crate::ensure!(g >= 1, "{label} generation must be >= 1"); Ok(g) }
 fn golden_generation(p: &[(String, String)], k: &str) -> Res<u32> {
@@ -85,7 +80,6 @@ fn creating_branch(p: &[(String, String)], k: &str) -> Res<String> {
 fn creating_head(p: &[(String, String)], k: &str) -> Res<String> {
     let head = kv_one(p, k)?; git::validate_commit(&head)?; Ok(head) }
 fn force_field(p: &[(String, String)], k: &str) -> Res<bool> { Ok(kv_one(p, k)? == "1") }
-
 #[derive(Clone, Debug)] pub struct GoldenMeta {
     pub generation: u32, pub commit: String, pub base: String, pub created_at: u64,
     pub step_hashes: Vec<String>, }
@@ -102,13 +96,11 @@ impl GoldenMeta { pub fn load(path: &Path) -> Res<Self> { assert!(path.is_absolu
             ("created_at", self.created_at.to_string())];
         pairs.extend(self.step_hashes.iter().map(|h| ("step_hash", h.clone())));
         kv_write(path, &pairs) } }
-
 #[derive(Clone, Debug)] pub struct PoolMeta { pub generation: u32, pub commit: String }
 impl PoolMeta { pub fn load(path: &Path) -> Res<Self> {
         kv_load_self!(path; generation: pool_generation, commit: kv_one) }
     pub fn save(&self, path: &Path) -> Res<()> { assert!(self.generation >= 1);
         kv_save!(path; "generation" => self.generation, "commit" => self.commit) } }
-
 #[derive(Clone, Debug)] pub struct CloneMeta {
     pub name: String, pub branch: String, pub mount: String, pub path: String, pub commit: String,
     pub generation: u32, pub created_at: u64, }
@@ -119,7 +111,6 @@ impl CloneMeta { pub fn load(path: &Path) -> Res<Self> {
         kv_save!(path; "name" => self.name, "branch" => self.branch, "mount" => self.mount,
             "path" => self.path, "commit" => self.commit, "generation" => self.generation,
             "created_at" => self.created_at) } }
-
 #[derive(Clone, Debug)] pub struct CreatingMeta { pub branch: String, pub head: String }
 impl CreatingMeta { pub fn load(path: &Path) -> Res<Self> {
         kv_load_self!(path; branch: creating_branch, head: creating_head) }
@@ -127,7 +118,6 @@ impl CreatingMeta { pub fn load(path: &Path) -> Res<Self> {
         crate::ensure!(!self.branch.starts_with('-'), "invalid branch name `{}`", self.branch);
         git::validate_commit(&self.head)?;
         kv_save!(path; "branch" => self.branch, "head" => self.head) } }
-
 #[derive(Clone, Debug)] pub struct TrashEntry {
     pub mount: String, pub hidden: String, pub name: String, pub branch: String, pub head: String,
     pub admin: String, pub force: bool, pub created_at: u64, }

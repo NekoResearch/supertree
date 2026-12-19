@@ -27,9 +27,9 @@ fn rollback_branch(repo: &Repo, p: &Placement, branch_created_head: Option<&str>
         .is_none_or(|h| git::delete_created_branch(&repo.main_root, &p.branch, h).is_ok());
     if cleaned { let _ = fs::remove_dir_all(&p.state); } cleaned }
 fn cleanup_prepared(repo: &Repo, backend: &dyn Backend, p: &Placement, created_head: Option<&str>) {
-    let _ = backend.clone_abort(repo, &p.name, &p.mount, true);
+    let aborted = backend.clone_abort(repo, &p.name, &p.mount, true).is_ok();
     let _ = git::drop_admin(&repo.common_dir, &p.admin, &p.wt);
-    rollback_branch(repo, p, created_head); } pub fn new_clone(
+    if aborted { rollback_branch(repo, p, created_head); } } pub fn new_clone(
     repo: &Repo, backend: &dyn Backend, tasks: &dyn Tasks, branch: &str, name_arg: Option<&str>,
 ) -> Res<PathBuf> {
     let options = NewOptions { name: name_arg.map(str::to_string), ..Default::default() };
@@ -74,7 +74,7 @@ fn prepare_clone(repo: &Repo, backend: &dyn Backend, p: &Placement, options: &Ne
             needs_reset: target != golden.commit, target_commit: target,
             copy_paths: cfg.copy_paths.clone(), _creating_lock: creating_lock,
         }) })();
-    if result.is_err() { rollback_branch(repo, p, branch_created_head.as_deref()); }
+    if result.is_err() { cleanup_prepared(repo, backend, p, branch_created_head.as_deref()); }
     result }
 fn resolve_target(repo: &Repo, branch: &str, golden_commit: &str, options: &NewOptions)
     -> Res<(String, Option<String>)> { if options.existing {
@@ -161,7 +161,7 @@ fn prepare_fork(repo: &Repo, backend: &dyn Backend, source_name: &str, p: &Place
             branch_head: branch_head.clone(), source_commit: source_meta.commit.clone(),
             source_generation: source_meta.generation, _creating_lock: creating_lock,
         }) })();
-    if result.is_err() { rollback_branch(repo, p, branch_created_head.as_deref()); }
+    if result.is_err() { cleanup_prepared(repo, backend, p, branch_created_head.as_deref()); }
     result }
 fn finish_fork(repo: &Repo, backend: &dyn Backend, setup: &PreparedFork, p: &Placement) -> Res<()> {
     assert!(p.wt.is_absolute());
