@@ -1,8 +1,6 @@
 # supertree site
 
-Static landing page and documentation for supertree, adapted from the
-[Modern Linux TUI 2](https://variant.com/design/31a096a3-b00f-4e3b-9710-c163be6d708e.html)
-community design by `guppythedeadcat`.
+Static landing page and documentation for supertree.
 
 ## Files
 
