@@ -21,11 +21,7 @@ fn resolve_git_file(ancestor: &Path, dotgit: &Path) -> Option<(PathBuf, PathBuf)
     let text = fs::read_to_string(dotgit).ok()?;
     let pointer = text.trim().strip_prefix("gitdir: ")?;
     let raw = Path::new(pointer);
-    let git_dir = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        ancestor.join(raw)
-    };
+    let git_dir = if raw.is_absolute() { raw.to_path_buf() } else { ancestor.join(raw) };
     let git_dir = fs::canonicalize(git_dir).ok()?;
     let common_file = git_dir.join("commondir");
     if common_file.is_file() {
@@ -39,11 +35,7 @@ fn resolve_git_file(ancestor: &Path, dotgit: &Path) -> Option<(PathBuf, PathBuf)
             return None;
         }
         let raw = Path::new(value);
-        let common = if raw.is_absolute() {
-            raw.to_path_buf()
-        } else {
-            git_dir.join(raw)
-        };
+        let common = if raw.is_absolute() { raw.to_path_buf() } else { git_dir.join(raw) };
         let common = fs::canonicalize(common).ok()?;
         let root = if common.file_name().is_some_and(|name| name == ".git") {
             common.parent()?.to_path_buf()
@@ -57,12 +49,7 @@ fn resolve_git_file(ancestor: &Path, dotgit: &Path) -> Option<(PathBuf, PathBuf)
 
 fn discover_direct(cwd: &Path) -> Option<Repo> {
     assert!(cwd.is_absolute());
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_CEILING_DIRECTORIES",
-    ] {
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"] {
         if std::env::var_os(key).is_some() {
             return None;
         }
@@ -87,21 +74,12 @@ fn discover_direct(cwd: &Path) -> Option<Repo> {
         current = dir.parent();
     }
     let (main_root, common_dir) = found?;
-    let repo_name = main_root
-        .file_name()
-        .and_then(|name| name.to_str())?
-        .to_string();
+    let repo_name = main_root.file_name().and_then(|name| name.to_str())?.to_string();
     let parent = main_root.parent()?;
     let clone_root = parent.join(format!("{repo_name}.supertree"));
     let state_dir = common_dir.join("supertree");
     assert!(state_dir.starts_with(&common_dir));
-    Some(Repo {
-        main_root,
-        common_dir,
-        state_dir,
-        repo_name,
-        clone_root,
-    })
+    Some(Repo { main_root, common_dir, state_dir, repo_name, clone_root })
 }
 
 pub struct Repo {
@@ -127,16 +105,10 @@ impl Repo {
     }
 
     fn discover_git(cwd: &Path) -> Res<Self> {
-        let output = git::run(
-            cwd,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
+        let output = git::run(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         let common_dir = PathBuf::from(output.trim());
         if !common_dir.is_absolute() {
-            return fail(format!(
-                "git returned a relative common dir: {}",
-                common_dir.display()
-            ));
+            return fail(format!("git returned a relative common dir: {}", common_dir.display()));
         }
         let main_root = if common_dir.file_name().is_some_and(|name| name == ".git") {
             common_dir
@@ -144,10 +116,7 @@ impl Repo {
                 .ok_or_else(|| "git common dir has no parent".to_string())?
                 .to_path_buf()
         } else {
-            let top = git::run(
-                cwd,
-                &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-            )?;
+            let top = git::run(cwd, &["rev-parse", "--path-format=absolute", "--show-toplevel"])?;
             PathBuf::from(top.trim())
         };
         let repo_name = main_root
@@ -161,17 +130,14 @@ impl Repo {
         let clone_root = parent.join(format!("{repo_name}.supertree"));
         let state_dir = common_dir.join("supertree");
         assert!(state_dir.starts_with(&common_dir));
-        Ok(Self {
-            main_root,
-            common_dir,
-            state_dir,
-            repo_name,
-            clone_root,
-        })
+        Ok(Self { main_root, common_dir, state_dir, repo_name, clone_root })
     }
 
     pub fn ensure_state(&self) -> Res<()> {
         assert!(self.state_dir.is_absolute());
+        if self.state_dir.is_dir() {
+            return Ok(());
+        }
         fs::create_dir_all(&self.state_dir)
             .map_err(|e| format!("create state dir {}: {e}", self.state_dir.display()))
     }
@@ -192,9 +158,7 @@ impl Repo {
 
     pub fn golden_gen_dir(&self, generation: u32) -> PathBuf {
         assert!(generation >= 1);
-        self.state_dir
-            .join("golden")
-            .join(format!("gen-{generation}"))
+        self.state_dir.join("golden").join(format!("gen-{generation}"))
     }
 
     pub fn current_path(&self) -> PathBuf {
@@ -288,10 +252,7 @@ pub fn validate_name(name: &str) -> Res<()> {
     if name.starts_with('.') {
         return fail("clone name must not start with '.'");
     }
-    if !name
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
-    {
+    if !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-') {
         return fail("clone name may only contain letters, digits, '.', '_' and '-'");
     }
     assert!(!name.is_empty());

@@ -50,10 +50,7 @@ pub fn new_clone(
     branch: &str,
     name_arg: Option<&str>,
 ) -> Res<PathBuf> {
-    let options = NewOptions {
-        name: name_arg.map(str::to_string),
-        ..Default::default()
-    };
+    let options = NewOptions { name: name_arg.map(str::to_string), ..Default::default() };
     new_clone_with(repo, backend, tasks, branch, &options)
 }
 
@@ -79,28 +76,11 @@ pub fn new_clone_with(
     let admin_name = repo.admin_name(&name);
     let setup = {
         let _lock = repo.lock()?;
-        prepare_clone(
-            repo,
-            backend,
-            branch,
-            &name,
-            &admin_name,
-            &state_clone,
-            &mount,
-            options,
-        )?
+        prepare_clone(repo, backend, branch, &name, &admin_name, &state_clone, &mount, options)?
     };
-    if let Err(error) = finish_clone(
-        repo,
-        backend,
-        &setup,
-        branch,
-        &name,
-        &admin_name,
-        &wt,
-        &mount,
-        &state_clone,
-    ) {
+    if let Err(error) =
+        finish_clone(repo, backend, &setup, branch, &name, &admin_name, &wt, &mount, &state_clone)
+    {
         cleanup_prepared(
             repo,
             backend,
@@ -114,6 +94,7 @@ pub fn new_clone_with(
         );
         return Err(error);
     }
+    drop(setup);
     tasks.refill(repo);
     Ok(wt)
 }
@@ -162,20 +143,22 @@ fn prepare_clone(
     check_new_paths(repo, name, state_clone, mount, admin_name)?;
     let (target_commit, branch_create_head) =
         resolve_target(repo, branch, &golden.commit, options)?;
-    fs::create_dir_all(repo.clones_dir())
-        .map_err(|e| format!("create {}: {e}", repo.clones_dir().display()))?;
-    fs::create_dir_all(&repo.clone_root)
-        .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    let clones_dir = repo.clones_dir();
+    if !clones_dir.is_dir() {
+        fs::create_dir_all(&clones_dir)
+            .map_err(|e| format!("create {}: {e}", clones_dir.display()))?;
+    }
+    if !repo.clone_root.is_dir() {
+        fs::create_dir_all(&repo.clone_root)
+            .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    }
     let mut branch_created_head: Option<String> = None;
     let result = (|| -> Res<PreparedClone> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
         let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
         if let Some(head) = branch_create_head.as_deref() {
-            let marker = CreatingMeta {
-                branch: branch.to_string(),
-                head: head.to_string(),
-            };
+            let marker = CreatingMeta { branch: branch.to_string(), head: head.to_string() };
             marker.save(&state_clone.join("creating"))?;
             git::create_branch(&repo.main_root, branch, head)?;
             branch_created_head = Some(head.to_string());
@@ -221,15 +204,11 @@ fn resolve_target(
             return fail("--base cannot be combined with --existing");
         }
         let Some(commit) = git::branch_head(&repo.main_root, branch) else {
-            return fail(format!(
-                "branch `{branch}` does not exist; omit --existing to create it"
-            ));
+            return fail(format!("branch `{branch}` does not exist; omit --existing to create it"));
         };
         let branches = git::worktree_branches(&repo.main_root)?;
         if branches.iter().any(|checked_out| checked_out == branch) {
-            return fail(format!(
-                "branch `{branch}` is already checked out in another worktree"
-            ));
+            return fail(format!("branch `{branch}` is already checked out in another worktree"));
         }
         Ok((commit, None))
     } else {
@@ -259,10 +238,7 @@ fn check_new_paths(
     }
     let admin_dir = repo.admin_dir(admin_name);
     if admin_dir.exists() {
-        return fail(format!(
-            "worktree registration {} already exists",
-            admin_dir.display()
-        ));
+        return fail(format!("worktree registration {} already exists", admin_dir.display()));
     }
     Ok(())
 }
@@ -286,14 +262,7 @@ fn finish_clone(
     let index_source = state_clone.join("index");
     let head = format!("ref: refs/heads/{branch}\n");
     let reason = format!("supertree clone: remove it with `supertree rm {name}`");
-    git::register_worktree(
-        &repo.common_dir,
-        admin_name,
-        wt,
-        &head,
-        &index_source,
-        &reason,
-    )?;
+    git::register_worktree(&repo.common_dir, admin_name, wt, &head, &index_source, &reason)?;
     if setup.needs_reset {
         git::reset_hard(wt, &setup.target_commit)?;
     }
@@ -335,27 +304,11 @@ pub fn fork_clone(
     let admin_name = repo.admin_name(&name);
     let setup = {
         let _lock = repo.lock()?;
-        prepare_fork(
-            repo,
-            backend,
-            source_name,
-            branch,
-            &name,
-            &admin_name,
-            &state_clone,
-            &mount,
-        )?
+        prepare_fork(repo, backend, source_name, branch, &name, &admin_name, &state_clone, &mount)?
     };
-    if let Err(error) = finish_fork(
-        repo,
-        backend,
-        &setup,
-        &name,
-        &admin_name,
-        &wt,
-        &mount,
-        &state_clone,
-    ) {
+    if let Err(error) =
+        finish_fork(repo, backend, &setup, &name, &admin_name, &wt, &mount, &state_clone)
+    {
         cleanup_prepared(
             repo,
             backend,
@@ -406,27 +359,27 @@ fn prepare_fork(
     }
     let source_index = source_admin.join("index");
     if !source_index.is_file() {
-        return fail(format!(
-            "source clone `{source_name}` has no Git index to fork"
-        ));
+        return fail(format!("source clone `{source_name}` has no Git index to fork"));
     }
     let branch_head = git::head_commit(&source_wt)?;
     if git::branch_head(&repo.main_root, branch).is_some() {
         return fail(format!("branch `{branch}` already exists"));
     }
-    fs::create_dir_all(repo.clones_dir())
-        .map_err(|e| format!("create {}: {e}", repo.clones_dir().display()))?;
-    fs::create_dir_all(&repo.clone_root)
-        .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    let clones_dir = repo.clones_dir();
+    if !clones_dir.is_dir() {
+        fs::create_dir_all(&clones_dir)
+            .map_err(|e| format!("create {}: {e}", clones_dir.display()))?;
+    }
+    if !repo.clone_root.is_dir() {
+        fs::create_dir_all(&repo.clone_root)
+            .map_err(|e| format!("create {}: {e}", repo.clone_root.display()))?;
+    }
     let mut branch_created_head: Option<String> = None;
     let result = (|| -> Res<PreparedFork> {
         fs::create_dir(state_clone)
             .map_err(|e| format!("create {}: {e}", state_clone.display()))?;
         let creating_lock = FileLock::acquire(&state_clone.join("creating.lock"))?;
-        let marker = CreatingMeta {
-            branch: branch.to_string(),
-            head: branch_head.clone(),
-        };
+        let marker = CreatingMeta { branch: branch.to_string(), head: branch_head.clone() };
         marker.save(&state_clone.join("creating"))?;
         git::create_branch(&repo.main_root, branch, &branch_head)?;
         branch_created_head = Some(branch_head.clone());
@@ -470,14 +423,7 @@ fn finish_fork(
     let index_source = state_clone.join("index");
     let head = format!("ref: refs/heads/{}\n", setup.branch);
     let reason = format!("supertree clone: remove it with `supertree rm {name}`");
-    git::register_worktree(
-        &repo.common_dir,
-        admin_name,
-        wt,
-        &head,
-        &index_source,
-        &reason,
-    )?;
+    git::register_worktree(&repo.common_dir, admin_name, wt, &head, &index_source, &reason)?;
     let meta = CloneMeta {
         name: setup.name.clone(),
         branch: setup.branch.clone(),
@@ -513,22 +459,15 @@ pub fn list(repo: &Repo, backend: &dyn Backend) -> Res<Vec<CloneInfo>> {
 }
 
 pub fn print_list(infos: &[CloneInfo]) {
-    let name_width = infos
-        .iter()
-        .map(|info| info.meta.name.len())
-        .chain(std::iter::once(4))
-        .max()
-        .unwrap_or(4);
+    let name_width =
+        infos.iter().map(|info| info.meta.name.len()).chain(std::iter::once(4)).max().unwrap_or(4);
     let branch_width = infos
         .iter()
         .map(|info| info.meta.branch.len())
         .chain(std::iter::once(6))
         .max()
         .unwrap_or(6);
-    println!(
-        "{:name_width$}  {:branch_width$}  {:<8}  PATH",
-        "NAME", "BRANCH", "STATE"
-    );
+    println!("{:name_width$}  {:branch_width$}  {:<8}  PATH", "NAME", "BRANCH", "STATE");
     for info in infos {
         let state = if info.mounted { "mounted" } else { "detached" };
         println!(
@@ -574,18 +513,10 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 pub fn print_usage(usage: &[UsageInfo]) {
-    let name_width = usage
-        .iter()
-        .map(|item| item.name.len())
-        .chain(std::iter::once(4))
-        .max()
-        .unwrap_or(4);
-    let branch_width = usage
-        .iter()
-        .map(|item| item.branch.len())
-        .chain(std::iter::once(6))
-        .max()
-        .unwrap_or(6);
+    let name_width =
+        usage.iter().map(|item| item.name.len()).chain(std::iter::once(4)).max().unwrap_or(4);
+    let branch_width =
+        usage.iter().map(|item| item.branch.len()).chain(std::iter::once(6)).max().unwrap_or(6);
     let size_width = usage
         .iter()
         .map(|item| human_bytes(item.bytes).len())
@@ -613,10 +544,7 @@ pub fn mount(repo: &Repo, backend: &dyn Backend, name: Option<&str>) -> Res<()> 
     backend.ensure_volume(repo)?;
     let names: Vec<String> = match name {
         Some(name) => vec![name.to_string()],
-        None => list(repo, backend)?
-            .into_iter()
-            .map(|info| info.meta.name)
-            .collect(),
+        None => list(repo, backend)?.into_iter().map(|info| info.meta.name).collect(),
     };
     for name in names {
         mount_one(repo, backend, &name)?;

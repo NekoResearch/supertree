@@ -71,13 +71,7 @@ impl TuiState {
         } else {
             format!("{count} clone(s)")
         };
-        Ok(Self {
-            clones,
-            selected: 0,
-            confirm_remove: None,
-            message,
-            quit: false,
-        })
+        Ok(Self { clones, selected: 0, confirm_remove: None, message, quit: false })
     }
 
     pub fn clones(&self) -> &[TuiClone] {
@@ -221,12 +215,7 @@ impl TuiState {
                 ));
             }
             if self.clones.len() > TUI_ROWS_MAX {
-                lines.push(format!(
-                    "rows {}-{} of {}",
-                    page + 1,
-                    end,
-                    self.clones.len()
-                ));
+                lines.push(format!("rows {}-{} of {}", page + 1, end, self.clones.len()));
             }
         }
         lines.push(format!("status: {}", self.message));

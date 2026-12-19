@@ -124,9 +124,8 @@ fn absolute_env_path(name: &str) -> Res<Option<PathBuf>> {
 }
 
 fn home_dir() -> Res<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".to_string())?;
+    let home =
+        std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "HOME is not set".to_string())?;
     if !home.is_absolute() {
         return fail("HOME must be an absolute path");
     }
@@ -204,9 +203,7 @@ fn read_optional(path: &Path) -> Res<Option<Vec<u8>>> {
 }
 
 fn matches(existing: &Option<Vec<u8>>, expected: &str) -> bool {
-    existing
-        .as_deref()
-        .is_some_and(|bytes| bytes == expected.as_bytes())
+    existing.as_deref().is_some_and(|bytes| bytes == expected.as_bytes())
 }
 
 fn print_paths(files: &HookFiles) {
@@ -238,10 +235,7 @@ pub fn context() -> Res<()> {
         Err(_) => return Ok(()),
     };
     let cwd_canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
-    let main_canonical = repo
-        .main_root
-        .canonicalize()
-        .unwrap_or_else(|_| repo.main_root.clone());
+    let main_canonical = repo.main_root.canonicalize().unwrap_or_else(|_| repo.main_root.clone());
     let mut current = if cwd_canonical.starts_with(&main_canonical) {
         "main checkout".to_string()
     } else {
@@ -311,10 +305,9 @@ pub fn install(args: &[String]) -> Res<()> {
     }
     let primary_created = if !primary_same {
         write_atomic(&files.primary, primary_text.as_bytes())?;
-        if let Err(error) = fs::set_permissions(
-            &files.primary,
-            fs::Permissions::from_mode(files.primary_mode),
-        ) {
+        if let Err(error) =
+            fs::set_permissions(&files.primary, fs::Permissions::from_mode(files.primary_mode))
+        {
             let _ = fs::remove_file(&files.primary);
             return fail(format!("chmod {}: {error}", files.primary.display()));
         }
@@ -331,11 +324,7 @@ pub fn install(args: &[String]) -> Res<()> {
         }
         return Err(error);
     }
-    println!(
-        "hook target {} ({}): installed",
-        options.target.label(),
-        options.scope.label()
-    );
+    println!("hook target {} ({}): installed", options.target.label(), options.scope.label());
     print_paths(&files);
     Ok(())
 }
@@ -371,11 +360,7 @@ pub fn status(args: &[String]) -> Res<()> {
     } else {
         "partial"
     };
-    println!(
-        "hook target {} ({}): {state}",
-        options.target.label(),
-        options.scope.label()
-    );
+    println!("hook target {} ({}): {state}", options.target.label(), options.scope.label());
     print_paths(&files);
     Ok(())
 }
@@ -426,11 +411,7 @@ pub fn uninstall(args: &[String]) -> Res<()> {
             Err(error) => return fail(format!("remove {}: {error}", path.display())),
         }
     }
-    println!(
-        "hook target {} ({}): removed",
-        options.target.label(),
-        options.scope.label()
-    );
+    println!("hook target {} ({}): removed", options.target.label(), options.scope.label());
     print_paths(&files);
     Ok(())
 }

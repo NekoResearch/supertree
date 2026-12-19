@@ -101,10 +101,7 @@ fn stty_query() -> Res<String> {
         .output()
         .map_err(|e| format!("stty -g: {e}"))?;
     if !output.status.success() {
-        return fail(format!(
-            "stty -g failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return fail(format!("stty -g failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     let saved = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if saved.is_empty() {
@@ -158,9 +155,7 @@ fn terminal_loop(
         let frame = state.render().replace('\n', "\r\n");
         write!(out, "\x1b[2J\x1b[H{frame}\r\n").map_err(|e| format!("tui render: {e}"))?;
         out.flush().map_err(|e| format!("tui flush: {e}"))?;
-        let read = input
-            .read(&mut buffer)
-            .map_err(|e| format!("tui read: {e}"))?;
+        let read = input.read(&mut buffer).map_err(|e| format!("tui read: {e}"))?;
         if read == 0 {
             break;
         }

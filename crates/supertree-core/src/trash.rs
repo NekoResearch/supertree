@@ -215,17 +215,9 @@ pub fn list(repo: &Repo) -> Res<Vec<TrashItem>> {
             continue;
         }
         let data = TrashEntry::load(&path.join("entry"))?;
-        items.push(TrashItem {
-            id: entry.file_name().to_string_lossy().into_owned(),
-            entry: data,
-        });
+        items.push(TrashItem { id: entry.file_name().to_string_lossy().into_owned(), entry: data });
     }
-    items.sort_by(|a, b| {
-        b.entry
-            .created_at
-            .cmp(&a.entry.created_at)
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    items.sort_by(|a, b| b.entry.created_at.cmp(&a.entry.created_at).then_with(|| b.id.cmp(&a.id)));
     Ok(items)
 }
 
@@ -285,10 +277,9 @@ pub fn maintain(repo: &Repo, backend: &dyn Backend, keep_days: u32) -> Res<(u32,
         if expired {
             match purge_entry(repo, backend, &path) {
                 Ok(()) => purged += 1,
-                Err(error) => eprintln!(
-                    "supertree: cannot purge expired trash {}: {error}",
-                    path.display()
-                ),
+                Err(error) => {
+                    eprintln!("supertree: cannot purge expired trash {}: {error}", path.display())
+                }
             }
         }
     }
@@ -321,10 +312,7 @@ pub fn empty(repo: &Repo, backend: &dyn Backend) -> Res<u32> {
         }
     }
     if !errors.is_empty() {
-        return fail(format!(
-            "could not empty all trash entries: {}",
-            errors.join("; ")
-        ));
+        return fail(format!("could not empty all trash entries: {}", errors.join("; ")));
     }
     Ok(purged)
 }
@@ -335,19 +323,12 @@ pub fn restore(repo: &Repo, backend: &dyn Backend, target: &str) -> Res<PathBuf>
         return fail("restore needs a clone name or trash id");
     }
     let all = list(repo)?;
-    let by_id: Vec<TrashItem> = all
-        .iter()
-        .filter(|item| item.id == target)
-        .cloned()
-        .collect();
+    let by_id: Vec<TrashItem> = all.iter().filter(|item| item.id == target).cloned().collect();
     let selected = if by_id.len() == 1 {
         by_id[0].clone()
     } else {
-        let by_name: Vec<TrashItem> = all
-            .iter()
-            .filter(|item| item.entry.name == target)
-            .cloned()
-            .collect();
+        let by_name: Vec<TrashItem> =
+            all.iter().filter(|item| item.entry.name == target).cloned().collect();
         match by_name.len() {
             0 => return fail(format!("no trashed clone named `{target}`")),
             1 => by_name[0].clone(),
@@ -380,10 +361,7 @@ pub fn restore(repo: &Repo, backend: &dyn Backend, target: &str) -> Res<PathBuf>
         return fail(format!("{} already exists", mount.display()));
     }
     if admin_dir.exists() {
-        return fail(format!(
-            "worktree registration {} already exists",
-            admin_dir.display()
-        ));
+        return fail(format!("worktree registration {} already exists", admin_dir.display()));
     }
     let admin_source = entry_dir.join("admin");
     let clone_source = entry_dir.join("clone");

@@ -33,9 +33,7 @@ pub struct LinuxBackend {
 
 impl LinuxBackend {
     pub fn new() -> Self {
-        Self {
-            cached: Cell::new(None),
-        }
+        Self { cached: Cell::new(None) }
     }
 
     fn mode(&self, repo: &Repo) -> Mode {
@@ -74,9 +72,7 @@ fn backend_override() -> Res<Option<Mode>> {
     match value.as_str() {
         "btrfs" => Ok(Some(Mode::Btrfs)),
         "dir" => Ok(Some(Mode::Dir)),
-        other => fail(format!(
-            "unknown SUPERTREE_BACKEND `{other}`; use `btrfs` or `dir`"
-        )),
+        other => fail(format!("unknown SUPERTREE_BACKEND `{other}`; use `btrfs` or `dir`")),
     }
 }
 
@@ -91,11 +87,7 @@ fn remove_dir_if_exists(path: &Path) -> Res<()> {
 
 fn try_reflink(source: &fs::File, target: &fs::File) -> std::io::Result<()> {
     let rc = unsafe { ioctl(target.as_raw_fd(), FICLONE, source.as_raw_fd()) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 fn copy_file_cow_with(
@@ -128,9 +120,7 @@ fn copy_file_cow_with(
                 return fail(format!("set permissions {}: {error}", target.display()));
             }
             if let (Ok(accessed), Ok(modified)) = (source_meta.accessed(), source_meta.modified()) {
-                let times = FileTimes::new()
-                    .set_accessed(accessed)
-                    .set_modified(modified);
+                let times = FileTimes::new().set_accessed(accessed).set_modified(modified);
                 let _ = target_file.set_times(times);
             }
             Ok(())
@@ -169,9 +159,8 @@ fn copy_tree(source: &Path, target: &Path) -> Res<()> {
         let entries = fs::read_dir(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("entry in {}: {e}", from.display()))?;
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("type {}: {e}", entry.path().display()))?;
+            let kind =
+                entry.file_type().map_err(|e| format!("type {}: {e}", entry.path().display()))?;
             let destination = to.join(entry.file_name());
             if kind.is_dir() {
                 fs::create_dir_all(&destination)
@@ -201,14 +190,7 @@ fn find_tool(name: &str) -> Res<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
-    for extra in [
-        "/usr/sbin",
-        "/sbin",
-        "/usr/bin",
-        "/bin",
-        "/usr/local/sbin",
-        "/usr/local/bin",
-    ] {
+    for extra in ["/usr/sbin", "/sbin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/local/bin"] {
         dirs.push(PathBuf::from(extra));
     }
     for dir in dirs {
@@ -230,10 +212,7 @@ fn run(command: Command, what: &str) -> Res<String> {
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let detail = if stderr.is_empty() { stdout } else { stderr };
-    fail(format!(
-        "{what}: {detail} (exit {})",
-        output.status.code().unwrap_or(-1)
-    ))
+    fail(format!("{what}: {detail} (exit {})", output.status.code().unwrap_or(-1)))
 }
 
 fn image_path(repo: &Repo) -> PathBuf {
@@ -302,16 +281,12 @@ pub fn parse_size(text: &str) -> Res<u64> {
     if trimmed.is_empty() {
         return fail("image size must not be empty");
     }
-    let split = trimmed
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(trimmed.len());
+    let split = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
     let (digits, suffix) = trimmed.split_at(split);
     if digits.is_empty() {
         return fail(format!("bad image size `{text}`"));
     }
-    let number: u64 = digits
-        .parse()
-        .map_err(|_| format!("bad image size `{text}`"))?;
+    let number: u64 = digits.parse().map_err(|_| format!("bad image size `{text}`"))?;
     let unit = suffix.to_ascii_uppercase();
     let unit = unit.trim_end_matches('B');
     let unit = unit.trim_end_matches('I');
@@ -340,10 +315,7 @@ fn ensure_empty_mount_dir(path: &Path) -> Res<()> {
     assert!(path.is_absolute());
     if path.exists() {
         if !path.is_dir() {
-            return fail(format!(
-                "mount point is not a directory: {}",
-                path.display()
-            ));
+            return fail(format!("mount point is not a directory: {}", path.display()));
         }
         let mut entries =
             fs::read_dir(path).map_err(|e| format!("read mount point {}: {e}", path.display()))?;
@@ -426,10 +398,7 @@ fn unmount_image(mount: &Path) -> Res<()> {
     if run(sudo, "sudo -n unmount btrfs image").is_ok() || !is_mountpoint(mount) {
         return Ok(());
     }
-    fail(format!(
-        "{direct_error}; run `sudo umount {}`, then retry",
-        mount.display()
-    ))
+    fail(format!("{direct_error}; run `sudo umount {}`, then retry", mount.display()))
 }
 
 fn btrfs_tool() -> Res<PathBuf> {
@@ -450,10 +419,7 @@ fn subvolume_snapshot(source: &Path, target: &Path) -> Res<()> {
         return fail(format!("snapshot target exists: {}", target.display()));
     }
     let mut command = Command::new(btrfs_tool()?);
-    command
-        .args(["subvolume", "snapshot"])
-        .arg(source)
-        .arg(target);
+    command.args(["subvolume", "snapshot"]).arg(source).arg(target);
     run(command, "btrfs subvolume snapshot").map(|_| ())
 }
 
@@ -468,10 +434,7 @@ fn subvolume_delete(path: &Path) -> Res<()> {
         Ok(_) => Ok(()),
         Err(delete_error) => {
             let mut writable = Command::new(btrfs_tool()?);
-            writable
-                .args(["property", "set", "-ts"])
-                .arg(path)
-                .args(["ro", "false"]);
+            writable.args(["property", "set", "-ts"]).arg(path).args(["ro", "false"]);
             let _ = run(writable, "btrfs property set ro false");
             match fs::remove_dir_all(path) {
                 Ok(()) => Ok(()),
@@ -494,14 +457,10 @@ fn create_btrfs_image(repo: &Repo, image: &Path, size: u64) -> Res<()> {
             .map_err(|e| format!("create seed dir {}: {e}", seed.display()))?;
         let file = fs::File::create(image)
             .map_err(|e| format!("create image {}: {e}", image.display()))?;
-        file.set_len(size)
-            .map_err(|e| format!("size image {}: {e}", image.display()))?;
+        file.set_len(size).map_err(|e| format!("size image {}: {e}", image.display()))?;
         drop(file);
         let mut command = Command::new(&mkfs);
-        command
-            .args(["-q", "-f", "-L", "supertree", "--rootdir"])
-            .arg(&seed)
-            .arg(image);
+        command.args(["-q", "-f", "-L", "supertree", "--rootdir"]).arg(&seed).arg(image);
         run(command, "mkfs.btrfs create image").map(|_| ())
     })();
     let _ = fs::remove_dir_all(&seed);
@@ -642,10 +601,7 @@ impl Backend for LinuxBackend {
                 }
             }
         }
-        Ok(GoldenStart {
-            root: path,
-            derived,
-        })
+        Ok(GoldenStart { root: path, derived })
     }
 
     fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
@@ -683,11 +639,7 @@ impl Backend for LinuxBackend {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return fail(format!("read {}: {e}", parent.display())),
         };
-        for path in entries
-            .flatten()
-            .map(|entry| entry.path())
-            .collect::<Vec<_>>()
-        {
+        for path in entries.flatten().map(|entry| entry.path()).collect::<Vec<_>>() {
             subvolume_delete(&path)?;
         }
         match fs::remove_dir(&parent) {
@@ -755,13 +707,8 @@ impl Backend for LinuxBackend {
         if self.mode(repo) == Mode::Btrfs {
             ensure_btrfs_volume(repo)?;
         }
-        fs::rename(from_mount, to_mount).map_err(|e| {
-            format!(
-                "move {} to {}: {e}",
-                from_mount.display(),
-                to_mount.display()
-            )
-        })
+        fs::rename(from_mount, to_mount)
+            .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))
     }
 
     fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
@@ -780,10 +727,7 @@ impl Backend for LinuxBackend {
             ensure_btrfs_volume(repo)?;
         }
         if !hidden_mount.exists() {
-            return fail(format!(
-                "trashed clone storage is missing: {}",
-                hidden_mount.display()
-            ));
+            return fail(format!("trashed clone storage is missing: {}", hidden_mount.display()));
         }
         if mount.exists() {
             return fail(format!("{} already exists", mount.display()));
@@ -962,9 +906,7 @@ impl Backend for LinuxBackend {
                 if !clone_mount.is_dir() {
                     return fail(format!("clone `{name}` storage is missing"));
                 }
-                let aside = repo
-                    .clone_root
-                    .join(format!(".supertree-rewind-{}", now_id()));
+                let aside = repo.clone_root.join(format!(".supertree-rewind-{}", now_id()));
                 fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
                 match subvolume_snapshot(&checkpoint, clone_mount) {
                     Ok(()) => {
@@ -988,10 +930,7 @@ impl Backend for LinuxBackend {
                     return fail(format!("checkpoint tree is missing: {}", saved.display()));
                 }
                 if !clone_mount.is_dir() {
-                    return fail(format!(
-                        "clone storage is missing: {}",
-                        clone_mount.display()
-                    ));
+                    return fail(format!("clone storage is missing: {}", clone_mount.display()));
                 }
                 let aside = repo.state_dir.join(format!(".rewind-{}", now_id()));
                 fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
@@ -1041,11 +980,7 @@ impl Backend for LinuxBackend {
         }
         let parent = checkpoint_parent(repo, name);
         if let Ok(entries) = fs::read_dir(&parent) {
-            for path in entries
-                .flatten()
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>()
-            {
+            for path in entries.flatten().map(|entry| entry.path()).collect::<Vec<_>>() {
                 subvolume_delete(&path)?;
             }
         }
@@ -1148,10 +1083,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "supertree-linux-{label}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir()
+            .join(format!("supertree-linux-{label}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -1195,11 +1128,7 @@ mod tests {
         let dst = base.join("dst");
         fs::write(&src, b"reflink-probe").unwrap();
         let source = fs::File::open(&src).unwrap();
-        let target = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dst)
-            .unwrap();
+        let target = OpenOptions::new().write(true).create_new(true).open(&dst).unwrap();
         let result = try_reflink(&source, &target);
         drop(target);
         if std::env::var_os("SUPERTREE_REQUIRE_REFLINK").is_some() {
@@ -1242,17 +1171,7 @@ mod tests {
 
     #[test]
     fn parse_size_rejects_malformed_property() {
-        let bad = [
-            "",
-            "   ",
-            "G",
-            "12X",
-            "1.5G",
-            "1 G",
-            "-1G",
-            "0G",
-            "999999999999999999999999T",
-        ];
+        let bad = ["", "   ", "G", "12X", "1.5G", "1 G", "-1G", "0G", "999999999999999999999999T"];
         for value in bad {
             assert!(parse_size(value).is_err(), "accepted bad size {value:?}");
         }

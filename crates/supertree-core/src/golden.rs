@@ -53,11 +53,7 @@ fn init_inner(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<Gol
     config.save(&repo.config_path())?;
     repo.write_generation(1)?;
     fill_pool_warn(repo, backend, &config, &meta);
-    println!(
-        "golden gen 1 ready at {} ({})",
-        short(&meta.commit),
-        meta.base
-    );
+    println!("golden gen 1 ready at {} ({})", short(&meta.commit), meta.base);
     Ok(meta)
 }
 
@@ -93,14 +89,7 @@ fn init_config(repo: &Repo, opts: BuildOptions) -> Res<Config> {
     validate_copy_paths(&copy_paths)?;
     let trash_keep_days = opts.trash_keep_days.unwrap_or(TRASH_KEEP_DAYS_DEFAULT);
     validate_trash_keep_days(trash_keep_days)?;
-    Ok(Config {
-        base,
-        image_size,
-        pool_depth,
-        warm_steps,
-        copy_paths,
-        trash_keep_days,
-    })
+    Ok(Config { base, image_size, pool_depth, warm_steps, copy_paths, trash_keep_days })
 }
 
 pub fn refresh(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<GoldenMeta> {
@@ -110,9 +99,8 @@ pub fn refresh(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<Go
     let fresh = opts.full;
     let mut config = Config::load(&repo.config_path())?;
     apply_overrides(repo, &mut config, opts)?;
-    let generation = old_generation
-        .checked_add(1)
-        .ok_or_else(|| "generation overflow".to_string())?;
+    let generation =
+        old_generation.checked_add(1).ok_or_else(|| "generation overflow".to_string())?;
     backend.ensure_volume(repo)?;
     let meta = build_golden(repo, backend, &config, generation, fresh)?;
     config.save(&repo.config_path())?;
@@ -122,11 +110,7 @@ pub fn refresh(repo: &Repo, backend: &dyn Backend, opts: BuildOptions) -> Res<Go
     }
     prune_golden(repo, backend, generation)?;
     fill_pool_warn(repo, backend, &config, &meta);
-    println!(
-        "golden gen {generation} ready at {} ({})",
-        short(&meta.commit),
-        meta.base
-    );
+    println!("golden gen {generation} ready at {} ({})", short(&meta.commit), meta.base);
     Ok(meta)
 }
 
@@ -176,10 +160,7 @@ pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
     }
     let clones = crate::clone::list(repo, backend)?;
     if !clones.is_empty() {
-        return fail(format!(
-            "{} clone(s) still exist; remove them first",
-            clones.len()
-        ));
+        return fail(format!("{} clone(s) still exist; remove them first", clones.len()));
     }
     let available = backend.volume_available(repo);
     if available {
@@ -199,10 +180,7 @@ pub fn deinit(repo: &Repo, backend: &dyn Backend) -> Res<()> {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return fail(format!(
-                "clone root {} is not empty: {e}",
-                repo.clone_root.display()
-            ));
+            return fail(format!("clone root {} is not empty: {e}", repo.clone_root.display()));
         }
     }
     println!("supertree: deinitialized {}", repo.main_root.display());
@@ -257,11 +235,7 @@ pub fn build_golden(
         }
         local::copy_local_files(repo, &config.copy_paths, &wt)?;
         let target_commit = git::head_commit(&wt)?;
-        let skip_base = if start.derived {
-            previous.as_ref()
-        } else {
-            None
-        };
+        let skip_base = if start.derived { previous.as_ref() } else { None };
         let step_hashes = run_warm_steps(config, &wt, skip_base, &target_commit)?;
         snapshot_golden(&wt, generation, &gen_dir, config, step_hashes)
     })();
@@ -354,12 +328,7 @@ fn run_warm_steps(
             hashes.push(fingerprint);
             continue;
         }
-        eprintln!(
-            "supertree: warm {}/{}: {}",
-            index + 1,
-            steps.len(),
-            step.command
-        );
+        eprintln!("supertree: warm {}/{}: {}", index + 1, steps.len(), step.command);
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg(&step.command).current_dir(wt);
         if env::var_os("GIT_CONFIG_COUNT").is_none() {

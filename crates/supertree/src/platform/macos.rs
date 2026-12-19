@@ -41,10 +41,7 @@ fn run(program: &str, args: &[OsString], what: &str) -> Res<String> {
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let detail = if stderr.is_empty() { stdout } else { stderr };
-    fail(format!(
-        "{what}: {detail} (exit {})",
-        output.status.code().unwrap_or(-1)
-    ))
+    fail(format!("{what}: {detail} (exit {})", output.status.code().unwrap_or(-1)))
 }
 
 fn golden_mount(repo: &Repo) -> PathBuf {
@@ -72,10 +69,7 @@ fn image_format_of(path: &Path) -> Res<MacosImageFormat> {
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) if name == MacosImageFormat::Asif.file_name() => Ok(MacosImageFormat::Asif),
         Some(name) if name == MacosImageFormat::Sparse.file_name() => Ok(MacosImageFormat::Sparse),
-        _ => fail(format!(
-            "unexpected mac image file name: {}",
-            path.display()
-        )),
+        _ => fail(format!("unexpected mac image file name: {}", path.display())),
     }
 }
 
@@ -119,9 +113,8 @@ fn probe_asif_support() -> bool {
 fn choose_image_format() -> Res<MacosImageFormat> {
     let requested = match std::env::var_os(MACOS_IMAGE_ENV) {
         Some(raw) => {
-            let text = raw
-                .to_str()
-                .ok_or_else(|| format!("{MACOS_IMAGE_ENV} must be valid UTF-8"))?;
+            let text =
+                raw.to_str().ok_or_else(|| format!("{MACOS_IMAGE_ENV} must be valid UTF-8"))?;
             parse_image_request(Some(text))?
         }
         None => None,
@@ -278,10 +271,7 @@ fn prepare_mountpoint(mount: &Path) -> Res<()> {
     assert!(mount.is_absolute());
     if mount.exists() {
         if !mount.is_dir() {
-            return fail(format!(
-                "mount point is not a directory: {}",
-                mount.display()
-            ));
+            return fail(format!("mount point is not a directory: {}", mount.display()));
         }
         let mut entries = fs::read_dir(mount)
             .map_err(|e| format!("read mount point {}: {e}", mount.display()))?;
@@ -325,11 +315,7 @@ fn flush_mount(mount: &Path) -> Res<()> {
     let dir = fs::File::open(mount).map_err(|e| format!("open {}: {e}", mount.display()))?;
     let rc = unsafe { fcntl(dir.as_raw_fd(), F_FULLFSYNC, 0) };
     if rc != 0 {
-        return Err(format!(
-            "flush {}: {}",
-            mount.display(),
-            io::Error::last_os_error()
-        ));
+        return Err(format!("flush {}: {}", mount.display(), io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -410,10 +396,7 @@ impl Backend for MacBackend {
         let derived = previous_image.is_some();
         attach(&image, &mount)?;
         write_never_index(&mount)?;
-        Ok(GoldenStart {
-            root: mount,
-            derived,
-        })
+        Ok(GoldenStart { root: mount, derived })
     }
 
     fn golden_seal(&self, repo: &Repo, _generation: u32) -> Res<()> {
@@ -485,13 +468,8 @@ impl Backend for MacBackend {
     }
 
     fn clone_relocate(&self, _repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
-        fs::rename(from_mount, to_mount).map_err(|e| {
-            format!(
-                "move {} to {}: {e}",
-                from_mount.display(),
-                to_mount.display()
-            )
-        })
+        fs::rename(from_mount, to_mount)
+            .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))
     }
 
     fn trash_settle(&self, _repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()> {
@@ -564,10 +542,7 @@ impl Backend for MacBackend {
         if let Err(e) = fs::rename(&slot_image, &target_image) {
             return fail(format!("claim pool image: {e}"));
         }
-        match fs::rename(
-            repo.clone_root.join(format!("{POOL_PREFIX}{slot}")),
-            target_mount,
-        ) {
+        match fs::rename(repo.clone_root.join(format!("{POOL_PREFIX}{slot}")), target_mount) {
             Ok(()) => Ok(true),
             Err(_) => {
                 let _ = fs::rename(&target_image, &slot_image);
@@ -690,9 +665,7 @@ mod tests {
     use super::*;
 
     fn strings(args: &[OsString]) -> Vec<String> {
-        args.iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
+        args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
     }
 
     #[test]
@@ -727,14 +700,8 @@ mod tests {
                 "/tmp/repo/image.asif",
             ]
         );
-        assert_eq!(
-            strings(&eject_args(mount, false)),
-            vec!["eject", "/tmp/repo/mnt"]
-        );
-        assert_eq!(
-            strings(&eject_args(mount, true)),
-            vec!["eject", "force", "/tmp/repo/mnt"]
-        );
+        assert_eq!(strings(&eject_args(mount, false)), vec!["eject", "/tmp/repo/mnt"]);
+        assert_eq!(strings(&eject_args(mount, true)), vec!["eject", "force", "/tmp/repo/mnt"]);
     }
 
     #[test]
@@ -743,10 +710,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!(
-            "supertree-macos-image-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir()
+            .join(format!("supertree-macos-image-{}-{nanos}", std::process::id()));
         let asif_dir = root.join("asif");
         let sparse_dir = root.join("sparse");
         let empty_dir = root.join("empty");
@@ -763,10 +728,7 @@ mod tests {
         assert_eq!(image_path(&empty_dir), empty_dir.join("image.sparseimage"));
         assert_eq!(image_format_of(&asif).unwrap(), MacosImageFormat::Asif);
         assert_eq!(image_format_of(&sparse).unwrap(), MacosImageFormat::Sparse);
-        assert_eq!(
-            sibling_image_path(&empty_dir, &asif),
-            empty_dir.join("image.asif")
-        );
+        assert_eq!(sibling_image_path(&empty_dir, &asif), empty_dir.join("image.asif"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

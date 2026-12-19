@@ -68,10 +68,7 @@ pub fn launchd_label(key: &str) -> String {
 
 pub fn systemd_unit_names(key: &str) -> (String, String) {
     assert_eq!(key.len(), REPO_KEY_LEN);
-    (
-        format!("supertree-maintain-{key}.service"),
-        format!("supertree-maintain-{key}.timer"),
-    )
+    (format!("supertree-maintain-{key}.service"), format!("supertree-maintain-{key}.timer"))
 }
 
 fn xml_escape(text: &str) -> String {
@@ -156,10 +153,7 @@ pub fn render_systemd_service(spec: &ServiceSpec) -> Res<String> {
     ));
     out.push_str("\n[Service]\n");
     out.push_str("Type=oneshot\n");
-    out.push_str(&format!(
-        "WorkingDirectory={}\n",
-        systemd_quote(&spec.working_directory)
-    ));
+    out.push_str(&format!("WorkingDirectory={}\n", systemd_quote(&spec.working_directory)));
     let args: Vec<String> = program_args(spec).into_iter().map(systemd_quote).collect();
     out.push_str(&format!("ExecStart={}\n", args.join(" ")));
     if let Some(log) = &spec.log_path {

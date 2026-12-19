@@ -9,10 +9,8 @@ use supertree_core::util::{Res, command_timeout, fail, run_command, write_atomic
 
 fn spec(repo: &Repo, interval: u32, refresh: bool, executable: &Path) -> Res<ServiceSpec> {
     validate_interval(interval)?;
-    let main_root = repo
-        .main_root
-        .to_str()
-        .ok_or_else(|| "repository path is not valid UTF-8".to_string())?;
+    let main_root =
+        repo.main_root.to_str().ok_or_else(|| "repository path is not valid UTF-8".to_string())?;
     let executable = executable
         .to_str()
         .ok_or_else(|| "supertree executable path is not valid UTF-8".to_string())?;
@@ -40,18 +38,14 @@ fn run_program(program: &str, args: &[OsString], what: &str) -> Res<()> {
     command.args(args);
     let result = run_command(command, what, command_timeout())?;
     if !result.status.success() {
-        return fail(format!(
-            "{what}: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        ));
+        return fail(format!("{what}: {}", String::from_utf8_lossy(&result.stderr).trim()));
     }
     Ok(())
 }
 
 fn home_dir() -> Res<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".to_string())?;
+    let home =
+        std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "HOME is not set".to_string())?;
     if !home.is_absolute() {
         return fail("HOME must be an absolute path");
     }
@@ -92,20 +86,12 @@ mod imp {
         let plist_arg = plist.as_os_str().to_owned();
         let _ = run_program(
             "launchctl",
-            &[
-                OsString::from("bootout"),
-                OsString::from(&domain),
-                plist_arg.clone(),
-            ],
+            &[OsString::from("bootout"), OsString::from(&domain), plist_arg.clone()],
             "launchctl bootout",
         );
         run_program(
             "launchctl",
-            &[
-                OsString::from("bootstrap"),
-                OsString::from(&domain),
-                plist_arg,
-            ],
+            &[OsString::from("bootstrap"), OsString::from(&domain), plist_arg],
             "launchctl bootstrap",
         )?;
         Ok(vec![plist])
@@ -117,11 +103,7 @@ mod imp {
         if plist.is_file() {
             let _ = run_program(
                 "launchctl",
-                &[
-                    OsString::from("bootout"),
-                    OsString::from(&domain),
-                    plist.as_os_str().to_owned(),
-                ],
+                &[OsString::from("bootout"), OsString::from(&domain), plist.as_os_str().to_owned()],
                 "launchctl bootout",
             );
             match fs::remove_file(&plist) {
@@ -240,10 +222,7 @@ mod imp {
 
     pub fn status(repo: &Repo) -> Res<(bool, Vec<PathBuf>)> {
         let (_dir, service_path, timer_path) = paths(repo)?;
-        Ok((
-            service_path.is_file() && timer_path.is_file(),
-            vec![service_path, timer_path],
-        ))
+        Ok((service_path.is_file() && timer_path.is_file(), vec![service_path, timer_path]))
     }
 }
 

@@ -18,10 +18,5 @@ pub fn run(repo: &Repo, backend: &dyn Backend) -> Res<GcReport> {
         crate::trash::maintain(repo, backend, config.trash_keep_days)?;
     let stale_clones = crate::clone::cleanup_stale(repo, backend)?;
     let stale_pool_slots = crate::pool::cleanup_stale(repo, backend)?;
-    Ok(GcReport {
-        trash_checked,
-        trash_purged,
-        stale_clones,
-        stale_pool_slots,
-    })
+    Ok(GcReport { trash_checked, trash_purged, stale_clones, stale_pool_slots })
 }

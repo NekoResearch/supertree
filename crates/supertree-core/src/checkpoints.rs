@@ -78,11 +78,7 @@ pub fn list(repo: &Repo, name: &str) -> Res<Vec<CheckpointMeta>> {
         }
         metas.push(CheckpointMeta::load(&path.join("meta"))?);
     }
-    metas.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    metas.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
     Ok(metas)
 }
 
@@ -103,8 +99,7 @@ fn mark_index_racy(index_path: &Path) -> Res<()> {
         .open(index_path)
         .map_err(|e| format!("open {}: {e}", index_path.display()))?;
     let old = UNIX_EPOCH + Duration::from_secs(1);
-    file.set_modified(old)
-        .map_err(|e| format!("mark index racy {}: {e}", index_path.display()))
+    file.set_modified(old).map_err(|e| format!("mark index racy {}: {e}", index_path.display()))
 }
 
 fn validate_label(label: &str) -> Res<String> {
@@ -133,15 +128,11 @@ pub fn create(
     let wt = PathBuf::from(&clone_meta.path);
     backend.ensure_volume(repo)?;
     if !backend.clone_attached(repo, name, &mount) {
-        return fail(format!(
-            "clone `{name}` is not mounted; run `supertree mount {name}` first"
-        ));
+        return fail(format!("clone `{name}` is not mounted; run `supertree mount {name}` first"));
     }
     let admin = repo.admin_dir(&repo.admin_name(name));
     if !git::admin_matches(&admin, &wt) {
-        return fail(format!(
-            "worktree registration for clone `{name}` is missing or mismatched"
-        ));
+        return fail(format!("worktree registration for clone `{name}` is missing or mismatched"));
     }
     if !wt.is_dir() {
         return fail(format!("worktree for clone `{name}` is missing"));
@@ -192,15 +183,11 @@ pub fn rewind(repo: &Repo, backend: &dyn Backend, name: &str, id: &str, force: b
     let wt = PathBuf::from(&clone_meta.path);
     backend.ensure_volume(repo)?;
     if !backend.clone_attached(repo, name, &mount) {
-        return fail(format!(
-            "clone `{name}` is not mounted; run `supertree mount {name}` first"
-        ));
+        return fail(format!("clone `{name}` is not mounted; run `supertree mount {name}` first"));
     }
     let admin = repo.admin_dir(&repo.admin_name(name));
     if !git::admin_matches(&admin, &wt) {
-        return fail(format!(
-            "worktree registration for clone `{name}` is missing or mismatched"
-        ));
+        return fail(format!("worktree registration for clone `{name}` is missing or mismatched"));
     }
     let (checkpoint, dir) = find(repo, name, id)?;
     let current_branch = git::current_branch(&wt)

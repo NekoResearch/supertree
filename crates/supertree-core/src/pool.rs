@@ -119,11 +119,8 @@ fn create_slot(repo: &Repo, backend: &dyn Backend, slot: u32, golden: &GoldenMet
         let _ = fs::remove_dir_all(&paths.dir);
         return Err(error);
     }
-    let saved = PoolMeta {
-        generation: golden.generation,
-        commit: golden.commit.clone(),
-    }
-    .save(&paths.meta);
+    let saved =
+        PoolMeta { generation: golden.generation, commit: golden.commit.clone() }.save(&paths.meta);
     if let Err(error) = saved {
         let _ = backend.pool_cleanup(repo, slot, &paths.mount);
         let _ = fs::remove_dir_all(&paths.dir);
@@ -152,10 +149,7 @@ pub fn try_claim(
             .map_err(|e| format!("mark claiming slot {}: {e}", marker.display()))?;
         if let Err(e) = fs::remove_file(&paths.meta) {
             let _ = fs::remove_file(&marker);
-            return fail(format!(
-                "claim pool slot meta {}: {e}",
-                paths.meta.display()
-            ));
+            return fail(format!("claim pool slot meta {}: {e}", paths.meta.display()));
         }
         match backend.pool_claim(repo, slot, name, target_mount) {
             Ok(true) => {
@@ -211,9 +205,7 @@ fn entry_age_secs(path: &Path, now: std::time::SystemTime) -> u64 {
     let Ok(modified) = metadata.modified() else {
         return 0;
     };
-    now.duration_since(modified)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 pub fn cleanup_stale(repo: &Repo, backend: &dyn Backend) -> Res<u32> {

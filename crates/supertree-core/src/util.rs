@@ -10,17 +10,15 @@ pub fn fail<T>(message: impl Into<String>) -> Res<T> {
 
 pub fn ensure_parent(path: &Path) -> Res<()> {
     assert!(path.is_absolute());
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("path has no parent: {}", path.display()))?;
+    let parent = path.parent().ok_or_else(|| format!("path has no parent: {}", path.display()))?;
+    if parent.is_dir() {
+        return Ok(());
+    }
     fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))
 }
 
 pub fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
 }
 
 pub fn now_unix() -> u64 {
@@ -120,25 +118,20 @@ pub fn kv_optional_u32(pairs: &[(String, String)], key: &str, default: u32) -> R
     let Some((_, raw)) = pairs.iter().find(|(candidate, _)| candidate == key) else {
         return Ok(default);
     };
-    raw.parse()
-        .map_err(|_| format!("`{key}` is not a number: {raw}"))
+    raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))
 }
 
 pub fn kv_u64(pairs: &[(String, String)], key: &str) -> Res<u64> {
     assert!(!key.is_empty());
     let raw = kv_one(pairs, key)?;
-    let value: u64 = raw
-        .parse()
-        .map_err(|_| format!("`{key}` is not a number: {raw}"))?;
+    let value: u64 = raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))?;
     Ok(value)
 }
 
 pub fn kv_u32(pairs: &[(String, String)], key: &str) -> Res<u32> {
     assert!(!key.is_empty());
     let raw = kv_one(pairs, key)?;
-    let value: u32 = raw
-        .parse()
-        .map_err(|_| format!("`{key}` is not a number: {raw}"))?;
+    let value: u32 = raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))?;
     Ok(value)
 }
 
@@ -202,11 +195,7 @@ pub fn run_command(
     use std::process::Stdio;
     assert!(!what.is_empty());
     assert!(!timeout.is_zero());
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = command.spawn().map_err(|e| format!("{what}: {e}"))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -239,11 +228,7 @@ pub fn run_command(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
         };
         let _ = wait_handle.join();
-        (
-            status,
-            out_handle.join().unwrap_or_default(),
-            err_handle.join().unwrap_or_default(),
-        )
+        (status, out_handle.join().unwrap_or_default(), err_handle.join().unwrap_or_default())
     });
     let Some(status) = status else {
         return fail(format!("{what}: lost child process status"));
@@ -251,11 +236,7 @@ pub fn run_command(
     if timed_out {
         return fail(format!("{what}: timed out after {}s", timeout.as_secs()));
     }
-    Ok(CommandResult {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok(CommandResult { status, stdout, stderr })
 }
 
 fn read_capped(mut pipe: impl std::io::Read) -> Vec<u8> {

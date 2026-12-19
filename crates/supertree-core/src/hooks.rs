@@ -77,20 +77,15 @@ pub fn render_context(
     let mut shown = 0usize;
     for clone in clones.iter().take(HOOK_CONTEXT_CLONES_MAX) {
         let state = if clone.mounted { "mounted" } else { "detached" };
-        let candidate = line(format!(
-            "- {} [branch {}] {state}: {}",
-            clone.name, clone.branch, clone.path
-        ));
+        let candidate =
+            line(format!("- {} [branch {}] {state}: {}", clone.name, clone.branch, clone.path));
         let more_after = clones.len().saturating_sub(shown + 1);
         let reserve = if more_after > 0 {
             line(format!("- ... {more_after} more clone(s) omitted")).len() + 1
         } else {
             0
         };
-        if used
-            .saturating_add(candidate.len() + 1)
-            .saturating_add(reserve)
-            > HOOK_CONTEXT_MAX_BYTES
+        if used.saturating_add(candidate.len() + 1).saturating_add(reserve) > HOOK_CONTEXT_MAX_BYTES
         {
             break;
         }
@@ -99,10 +94,7 @@ pub fn render_context(
         shown += 1;
     }
     if shown < clones.len() {
-        lines.push(line(format!(
-            "- ... {} more clone(s) omitted",
-            clones.len() - shown
-        )));
+        lines.push(line(format!("- ... {} more clone(s) omitted", clones.len() - shown)));
     }
     let joined = lines.join("\n");
     truncate_utf8_bytes(&joined, HOOK_CONTEXT_MAX_BYTES)
@@ -164,23 +156,18 @@ fn json_escape(value: &str) -> String {
 
 pub fn render_claude_settings(script_path: &Path) -> Res<String> {
     assert!(script_path.is_absolute());
-    let raw = script_path
-        .to_str()
-        .ok_or_else(|| "hook script path is not valid UTF-8".to_string())?;
+    let raw =
+        script_path.to_str().ok_or_else(|| "hook script path is not valid UTF-8".to_string())?;
     validate_line(raw, "hook script path")?;
     if raw.len() > HOOK_PATH_FIELD_MAX {
-        return fail(format!(
-            "hook script path is too long: at most {HOOK_PATH_FIELD_MAX} bytes"
-        ));
+        return fail(format!("hook script path is too long: at most {HOOK_PATH_FIELD_MAX} bytes"));
     }
     let escaped = json_escape(raw);
     let settings = format!(
         "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{\n        \"matcher\": \"startup|resume|clear|compact|fork\",\n        \"hooks\": [\n          {{\n            \"type\": \"command\",\n            \"command\": \"/bin/sh\",\n            \"args\": [\n              \"{escaped}\"\n            ]\n          }}\n        ]\n      }}\n    ]\n  }}\n}}\n"
     );
     if settings.len() > HOOK_SETTINGS_MAX_BYTES {
-        return fail(format!(
-            "hook settings exceed {HOOK_SETTINGS_MAX_BYTES} bytes"
-        ));
+        return fail(format!("hook settings exceed {HOOK_SETTINGS_MAX_BYTES} bytes"));
     }
     assert!(settings.contains("\"SessionStart\""));
     assert!(settings.ends_with("}\n"));
@@ -203,9 +190,7 @@ pub fn render_opencode_plugin(binary: &Path) -> Res<String> {
         "{OPENCODE_PLUGIN_MARKER}\nimport {{ Plugin }} from \"@opencode/plugin\";\nimport {{ execFile }} from \"node:child_process\";\n\nconst BINARY = \"{escaped}\";\nconst TIMEOUT_MS = 2000;\nconst MAX_BUFFER = 8192;\n\nfunction readContext(cwd) {{\n  return new Promise((resolve) => {{\n    execFile(BINARY, [\"hook\", \"context\"], {{ cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, encoding: \"utf8\" }}, (error, stdout) => {{\n      resolve(error ? \"\" : String(stdout || \"\").trim());\n    }});\n  }});\n}}\n\nexport default Plugin.define({{\n  id: \"supertree\",\n  async setup(ctx) {{\n    const directory = ctx.location?.project?.canonical ?? ctx.location?.directory ?? process.cwd();\n    await ctx.session.hook(\"context\", async (event) => {{\n      const text = await readContext(directory);\n      if (text) event.system.push({{ type: \"text\", text: text.slice(0, MAX_BUFFER) }});\n    }});\n  }},\n}});\n"
     );
     if plugin.len() > OPENCODE_PLUGIN_MAX_BYTES {
-        return fail(format!(
-            "OpenCode plugin exceeds {OPENCODE_PLUGIN_MAX_BYTES} bytes"
-        ));
+        return fail(format!("OpenCode plugin exceeds {OPENCODE_PLUGIN_MAX_BYTES} bytes"));
     }
     assert!(plugin.contains("Plugin.define"));
     assert!(plugin.contains("session.hook(\"context\""));

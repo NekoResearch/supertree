@@ -3,11 +3,8 @@ mod platform;
 mod service;
 mod tui;
 
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use supertree_core::checkpoints;
 use supertree_core::clone;
@@ -24,45 +21,70 @@ use supertree_core::util::{Res, fail};
 
 struct ProcessTasks;
 
+unsafe extern "C" {
+    fn fork() -> i32;
+    fn _exit(status: i32) -> !;
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn dup2(oldfd: i32, newfd: i32) -> i32;
+}
+
 impl Tasks for ProcessTasks {
     fn refill(&self, repo: &Repo) {
-        spawn_child(repo, &[OsString::from("__refill")], "refill.log");
+        background_child(repo, "refill.log", || {
+            let backend = platform::backend();
+            pool::refill_background(repo, backend.as_ref())
+        });
     }
 
     fn reap(&self, repo: &Repo, trash_entry: &Path) {
-        let args = [OsString::from("__reap"), trash_entry.as_os_str().to_owned()];
-        spawn_child(repo, &args, "reap.log");
+        background_child(repo, "reap.log", || {
+            let backend = platform::backend();
+            trash::reap_background(repo, backend.as_ref(), trash_entry)
+        });
     }
 }
 
-fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
-    assert!(!args.is_empty());
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+fn redirect_background(repo: &Repo, log_name: &str) {
+    use std::os::fd::AsRawFd;
+    assert!(repo.main_root.is_absolute());
+    assert!(!log_name.is_empty());
+    let null = fs::File::open("/dev/null");
+    if let Ok(file) = &null {
+        let _ = unsafe { dup2(file.as_raw_fd(), 0) };
+    }
     let logs = repo.logs_dir();
     let _ = fs::create_dir_all(&logs);
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logs.join(log_name));
-    let mut command = Command::new(exe);
-    command
-        .args(args)
-        .current_dir(&repo.main_root)
-        .stdin(Stdio::null())
-        .process_group(0);
-    match log {
-        Ok(file) => {
-            let stderr = file.try_clone().ok();
-            command.stdout(Stdio::from(file));
-            command.stderr(stderr.map_or(Stdio::null(), Stdio::from));
-        }
-        Err(_) => {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
+    let log = fs::OpenOptions::new().create(true).append(true).open(logs.join(log_name));
+    let target = match log {
+        Ok(file) => file,
+        Err(_) => match fs::File::open("/dev/null") {
+            Ok(file) => file,
+            Err(_) => return,
+        },
+    };
+    let _ = unsafe { dup2(target.as_raw_fd(), 1) };
+    let _ = unsafe { dup2(target.as_raw_fd(), 2) };
+}
+
+fn background_child(repo: &Repo, log_name: &str, action: impl FnOnce() -> Res<()>) {
+    assert!(repo.main_root.is_absolute());
+    assert!(!log_name.is_empty());
+    let pid = unsafe { fork() };
+    if pid != 0 {
+        return;
     }
-    let _ = command.spawn();
+    let _ = unsafe { setpgid(0, 0) };
+    let _ = std::env::set_current_dir(&repo.main_root);
+    redirect_background(repo, log_name);
+    let result = action();
+    let code = match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("supertree: {error}");
+            1
+        }
+    };
+    unsafe { _exit(code) }
 }
 
 fn usage() -> String {
@@ -335,12 +357,7 @@ fn cmd_trash(args: &[String]) -> Res<()> {
             println!("{:<24}  {:<16}  PATH", "ID", "NAME");
             for item in items {
                 let path = repo.clone_root.join(&item.entry.name).join(&repo.repo_name);
-                println!(
-                    "{:<24}  {:<16}  {}",
-                    item.id,
-                    item.entry.name,
-                    path.display()
-                );
+                println!("{:<24}  {:<16}  {}", item.id, item.entry.name, path.display());
             }
             Ok(())
         }
@@ -352,9 +369,9 @@ fn cmd_trash(args: &[String]) -> Res<()> {
             println!("supertree: purged {count} trash entries");
             Ok(())
         }
-        Some(other) => fail(format!(
-            "unknown trash subcommand `{other}`; usage: supertree trash [empty]"
-        )),
+        Some(other) => {
+            fail(format!("unknown trash subcommand `{other}`; usage: supertree trash [empty]"))
+        }
     }
 }
 
@@ -422,13 +439,7 @@ fn cmd_rewind(args: &[String]) -> Res<()> {
     }
     let repo = Repo::discover()?;
     let backend = platform::backend();
-    checkpoints::rewind(
-        &repo,
-        backend.as_ref(),
-        &positional[0],
-        &positional[1],
-        force,
-    )
+    checkpoints::rewind(&repo, backend.as_ref(), &positional[0], &positional[1], force)
 }
 
 fn cmd_checkpoint_drop(args: &[String]) -> Res<()> {
@@ -528,14 +539,7 @@ fn cmd_service(args: &[String]) -> Res<()> {
             reject_extra(rest)?;
             let repo = Repo::discover()?;
             let (installed, paths) = service::status(&repo)?;
-            println!(
-                "service {}",
-                if installed {
-                    "installed"
-                } else {
-                    "not installed"
-                }
-            );
+            println!("service {}", if installed { "installed" } else { "not installed" });
             for path in paths {
                 println!("{}", path.display());
             }
@@ -574,16 +578,13 @@ fn parse_build_options(args: &[String]) -> Res<BuildOptions> {
             "--size" => opts.image_size = Some(take_value(args, &mut index, flag)?.to_string()),
             "--pool" => {
                 let raw = take_value(args, &mut index, flag)?;
-                let depth: u32 = raw
-                    .parse()
-                    .map_err(|_| format!("--pool must be a number: {raw}"))?;
+                let depth: u32 =
+                    raw.parse().map_err(|_| format!("--pool must be a number: {raw}"))?;
                 opts.pool_depth = Some(depth);
             }
             "--warm" => {
                 let value = take_value(args, &mut index, flag)?.to_string();
-                opts.warm_steps
-                    .get_or_insert_with(Vec::new)
-                    .push(WarmStep::command(value));
+                opts.warm_steps.get_or_insert_with(Vec::new).push(WarmStep::command(value));
             }
             "--watch" => {
                 let value = take_value(args, &mut index, flag)?.to_string();

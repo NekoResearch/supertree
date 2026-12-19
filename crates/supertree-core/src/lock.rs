@@ -30,11 +30,7 @@ impl FileLock {
         let file = open_lock(path)?;
         let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
         if rc != 0 {
-            return Err(format!(
-                "lock {}: {}",
-                path.display(),
-                io::Error::last_os_error()
-            ));
+            return Err(format!("lock {}: {}", path.display(), io::Error::last_os_error()));
         }
         Ok(Self { _file: file })
     }

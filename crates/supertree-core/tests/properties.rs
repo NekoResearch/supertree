@@ -62,10 +62,8 @@ impl TempRoot {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!(
-            "supertree-prop-{label}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir()
+            .join(format!("supertree-prop-{label}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         let path = path.canonicalize().unwrap();
         Self { path }
@@ -87,12 +85,7 @@ impl Drop for TempRoot {
 }
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
@@ -103,17 +96,9 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 
 fn make_repo(path: &Path) {
     fs::create_dir_all(path.join("src")).unwrap();
-    fs::write(
-        path.join(".gitignore"),
-        "node_modules/\n.env.local\nsecrets/\n",
-    )
-    .unwrap();
+    fs::write(path.join(".gitignore"), "node_modules/\n.env.local\nsecrets/\n").unwrap();
     fs::write(path.join("src/a.txt"), "v1\n").unwrap();
-    let init = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .arg(path)
-        .output()
-        .unwrap();
+    let init = Command::new("git").args(["init", "-q", "-b", "main"]).arg(path).output().unwrap();
     assert!(init.status.success());
     assert!(git_in(path, &["config", "user.email", "prop@example.com"]).is_empty());
     assert!(git_in(path, &["config", "user.name", "Prop"]).is_empty());
@@ -134,9 +119,8 @@ fn copy_tree(source: &Path, target: &Path) -> Res<()> {
         let entries = fs::read_dir(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("entry in {}: {e}", from.display()))?;
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("type {}: {e}", entry.path().display()))?;
+            let kind =
+                entry.file_type().map_err(|e| format!("type {}: {e}", entry.path().display()))?;
             let destination = to.join(entry.file_name());
             if kind.is_dir() {
                 fs::create_dir_all(&destination)
@@ -144,11 +128,7 @@ fn copy_tree(source: &Path, target: &Path) -> Res<()> {
                 stack.push((entry.path(), destination));
             } else if kind.is_file() {
                 fs::copy(entry.path(), &destination).map_err(|e| {
-                    format!(
-                        "copy {} -> {}: {e}",
-                        entry.path().display(),
-                        destination.display()
-                    )
+                    format!("copy {} -> {}: {e}", entry.path().display(), destination.display())
                 })?;
             } else if kind.is_symlink() {
                 let target = fs::read_link(entry.path())
@@ -193,9 +173,7 @@ impl SimBackend {
 impl SimBackend {
     fn golden_dir(repo: &Repo, generation: u32) -> PathBuf {
         assert!(generation >= 1);
-        repo.clone_root
-            .join(".sim-golden")
-            .join(format!("gen-{generation}"))
+        repo.clone_root.join(".sim-golden").join(format!("gen-{generation}"))
     }
 }
 
@@ -281,10 +259,7 @@ impl Backend for SimBackend {
         } else {
             fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
         }
-        Ok(GoldenStart {
-            root: path,
-            derived,
-        })
+        Ok(GoldenStart { root: path, derived })
     }
 
     fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
@@ -318,20 +293,14 @@ impl Backend for SimBackend {
             return fail("simulated activate failure");
         }
         if !target_mount.is_dir() {
-            return fail(format!(
-                "sim clone mount missing: {}",
-                target_mount.display()
-            ));
+            return fail(format!("sim clone mount missing: {}", target_mount.display()));
         }
         Ok(())
     }
 
     fn clone_mount(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> Res<()> {
         if !target_mount.is_dir() {
-            return fail(format!(
-                "sim clone mount missing: {}",
-                target_mount.display()
-            ));
+            return fail(format!("sim clone mount missing: {}", target_mount.display()));
         }
         Ok(())
     }
@@ -350,13 +319,8 @@ impl Backend for SimBackend {
             self.fail_relocate_calls.set(failures - 1);
             return fail("simulated relocate failure");
         }
-        fs::rename(from_mount, to_mount).map_err(|e| {
-            format!(
-                "move {} to {}: {e}",
-                from_mount.display(),
-                to_mount.display()
-            )
-        })
+        fs::rename(from_mount, to_mount)
+            .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))
     }
 
     fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
@@ -373,10 +337,7 @@ impl Backend for SimBackend {
         _force: bool,
     ) -> Res<()> {
         if !hidden_mount.exists() {
-            return fail(format!(
-                "sim trash storage missing: {}",
-                hidden_mount.display()
-            ));
+            return fail(format!("sim trash storage missing: {}", hidden_mount.display()));
         }
         if mount.exists() {
             return fail(format!("sim restore target exists: {}", mount.display()));
@@ -465,9 +426,7 @@ impl Backend for SimBackend {
         if !clone_mount.is_dir() {
             return fail("sim clone mount missing");
         }
-        let aside = repo
-            .state_dir
-            .join(format!(".sim-rewind-{}", supertree_core::util::now_id()));
+        let aside = repo.state_dir.join(format!(".sim-rewind-{}", supertree_core::util::now_id()));
         fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
         match copy_tree(&saved, clone_mount) {
             Ok(()) => {
@@ -557,15 +516,8 @@ fn init_sim(repo: &Repo, pool_depth: u32) {
 fn assert_clean_worktree(repo: &Repo, name: &str) {
     let wt = repo.clone_worktree(name);
     assert!(wt.is_dir(), "worktree missing for {name}");
-    assert_eq!(
-        git::status_porcelain(&wt).unwrap(),
-        "",
-        "dirty clone {name}"
-    );
-    assert_eq!(
-        fs::read_to_string(wt.join("node_modules/x.js")).unwrap(),
-        "installed\n"
-    );
+    assert_eq!(git::status_porcelain(&wt).unwrap(), "", "dirty clone {name}");
+    assert_eq!(fs::read_to_string(wt.join("node_modules/x.js")).unwrap(), "installed\n");
 }
 
 fn assert_admin_matches(repo: &Repo, name: &str) {
@@ -595,19 +547,12 @@ fn assert_invariants(repo: &Repo, backend: &SimBackend) {
         assert!(info.mounted, "sim clone should be attached: {name}");
         let wt = repo.clone_worktree(name);
         assert!(wt.is_dir());
-        assert_eq!(
-            fs::read_to_string(wt.join("node_modules/x.js")).unwrap(),
-            "installed\n"
-        );
+        assert_eq!(fs::read_to_string(wt.join("node_modules/x.js")).unwrap(), "installed\n");
         assert_admin_matches(repo, name);
         let head = git::head_commit(&repo.clone_worktree(name)).unwrap();
         let branch = git::run(
             &repo.main_root,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/heads/{}", info.meta.branch),
-            ],
+            &["rev-parse", "--verify", &format!("refs/heads/{}", info.meta.branch)],
         )
         .unwrap();
         assert_eq!(branch.trim(), head);
@@ -616,10 +561,7 @@ fn assert_invariants(repo: &Repo, backend: &SimBackend) {
     for slot in 1..=config.pool_depth {
         let slot_dir = repo.pool_slot_dir(slot);
         let mount = repo.clone_root.join(format!(".supertree-pool-{slot}"));
-        assert!(
-            !slot_dir.join("claiming").exists(),
-            "claiming marker left in slot {slot}"
-        );
+        assert!(!slot_dir.join("claiming").exists(), "claiming marker left in slot {slot}");
         let meta_path = slot_dir.join("meta");
         assert!(meta_path.is_file(), "pool slot {slot} missing meta");
         let meta = PoolMeta::load(&meta_path).unwrap();
@@ -640,10 +582,7 @@ fn assert_invariants(repo: &Repo, backend: &SimBackend) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with(".supertree-pool-") {
-                let slot: u32 = name
-                    .trim_start_matches(".supertree-pool-")
-                    .parse()
-                    .unwrap_or(0);
+                let slot: u32 = name.trim_start_matches(".supertree-pool-").parse().unwrap_or(0);
                 assert!(slot >= 1 && slot <= config.pool_depth);
             }
         }
@@ -655,13 +594,7 @@ fn config_and_meta_roundtrip_property() {
     let root = TempRoot::new("roundtrip");
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for iteration in 0..80u32 {
-        let base_values = [
-            "main",
-            "origin/main",
-            "refs/heads/topic",
-            "a=b",
-            "0123456789",
-        ];
+        let base_values = ["main", "origin/main", "refs/heads/topic", "a=b", "0123456789"];
         let base = rng.pick(&base_values).to_string();
         let size_values = ["300G", "2g", "64M", "1T", "100K", "9000"];
         let image_size = rng.pick(&size_values).to_string();
@@ -691,19 +624,9 @@ fn config_and_meta_roundtrip_property() {
             ]);
             copy_paths.push(format!("{candidate}.{index}"));
         }
-        let trash_keep_days = if rng.below(4) == 0 {
-            0
-        } else {
-            (rng.below(3650) + 1) as u32
-        };
-        let config = Config {
-            base,
-            image_size,
-            pool_depth,
-            warm_steps,
-            copy_paths,
-            trash_keep_days,
-        };
+        let trash_keep_days = if rng.below(4) == 0 { 0 } else { (rng.below(3650) + 1) as u32 };
+        let config =
+            Config { base, image_size, pool_depth, warm_steps, copy_paths, trash_keep_days };
         let config_path = root.at(&[&format!("config-{iteration}")]);
         config.save(&config_path).unwrap();
         let loaded = Config::load(&config_path).unwrap();
@@ -716,11 +639,8 @@ fn config_and_meta_roundtrip_property() {
 
         let generation = (rng.below(1000) + 1) as u32;
         let commit = format!("{:040x}", rng.next());
-        let step_hashes: Vec<String> = config
-            .warm_steps
-            .iter()
-            .map(|step| step.fingerprint())
-            .collect();
+        let step_hashes: Vec<String> =
+            config.warm_steps.iter().map(|step| step.fingerprint()).collect();
         let golden = GoldenMeta {
             generation,
             commit: commit.clone(),
@@ -737,10 +657,7 @@ fn config_and_meta_roundtrip_property() {
         assert_eq!(golden_loaded.created_at, golden.created_at);
         assert_eq!(golden_loaded.step_hashes, step_hashes);
 
-        let pool_meta = PoolMeta {
-            generation,
-            commit: commit.clone(),
-        };
+        let pool_meta = PoolMeta { generation, commit: commit.clone() };
         let pool_path = root.at(&[&format!("pool-{iteration}")]);
         pool_meta.save(&pool_path).unwrap();
         let loaded_pool = PoolMeta::load(&pool_path).unwrap();
@@ -938,10 +855,7 @@ fn stateful_operations_preserve_invariants() {
                 .map(|info| info.meta.name)
                 .collect();
             for name in &active {
-                assert!(
-                    listed.contains(name),
-                    "active clone {name} missing after step {step}"
-                );
+                assert!(listed.contains(name), "active clone {name} missing after step {step}");
             }
         }
         while let Some(name) = active.pop() {
@@ -1016,11 +930,7 @@ fn activate_failure_rolls_back_new_completely() {
     assert!(!repo.clone_mount("b1").exists());
     assert!(!repo.admin_dir(&repo.admin_name("b1")).exists());
     assert!(
-        git::run(
-            &repo.main_root,
-            &["rev-parse", "--verify", "--quiet", "refs/heads/b1"]
-        )
-        .is_err()
+        git::run(&repo.main_root, &["rev-parse", "--verify", "--quiet", "refs/heads/b1"]).is_err()
     );
     let wt = clone::new_clone(&repo, &backend, &tasks, "b1", None).unwrap();
     assert!(wt.is_dir());
@@ -1070,9 +980,7 @@ fn failed_refresh_keeps_old_generation_and_clones() {
     let tasks = SimTasks;
     init_sim(&repo, 1);
     clone::new_clone(&repo, &backend, &tasks, "keepme", None).unwrap();
-    let old_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta"))
-        .unwrap()
-        .commit;
+    let old_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta")).unwrap().commit;
     fs::write(repo.main_root.join("src/a.txt"), "v2\n").unwrap();
     assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
     assert!(git::run(&repo.main_root, &["commit", "-qm", "c2"]).is_ok());
@@ -1115,10 +1023,8 @@ fn background_tasks_respect_locks_and_deletion() {
     assert!(repo.pool_slot_dir(1).join("meta").is_file());
     assert_invariants(&repo, &backend);
     trash::remove(&repo, &backend, &NoopTasks, "b1", false, false).unwrap();
-    let entries: Vec<PathBuf> = fs::read_dir(repo.trash_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let entries: Vec<PathBuf> =
+        fs::read_dir(repo.trash_dir()).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert_eq!(entries.len(), 1);
     let before = backend.settle_calls.get();
     let guard = FileLock::acquire(&repo.state_dir.join("refresh.lock")).unwrap();
@@ -1191,10 +1097,7 @@ fn restore_roundtrip_and_conflicts() {
     fs::write(wt.join("src/a.txt"), "dirty\n").unwrap();
     trash::remove(&repo, &backend, &tasks, "b1", true, false).unwrap();
     let restored = trash::restore(&repo, &backend, "b1").unwrap();
-    assert_eq!(
-        fs::read_to_string(restored.join("src/a.txt")).unwrap(),
-        "dirty\n"
-    );
+    assert_eq!(fs::read_to_string(restored.join("src/a.txt")).unwrap(), "dirty\n");
     assert!(!git::status_porcelain(&restored).unwrap().is_empty());
     fs::write(restored.join("src/a.txt"), "v1\n").unwrap();
     assert!(git::status_porcelain(&restored).unwrap().is_empty());
@@ -1212,10 +1115,7 @@ fn restore_roundtrip_and_conflicts() {
         &backend,
         &tasks,
         "other",
-        &clone::NewOptions {
-            name: Some("b1".to_string()),
-            ..Default::default()
-        },
+        &clone::NewOptions { name: Some("b1".to_string()), ..Default::default() },
     )
     .unwrap();
     let error = trash::restore(&repo, &backend, &item_id).unwrap_err();
@@ -1284,18 +1184,12 @@ fn hook_context_and_rendering_bounds_property() {
             "clone `clone-00` (branch `branch/00`)".to_string()
         };
         let text = hooks::render_context("demo", iteration + 1, &current, &clones);
-        assert_eq!(
-            text,
-            hooks::render_context("demo", iteration + 1, &current, &clones)
-        );
+        assert_eq!(text, hooks::render_context("demo", iteration + 1, &current, &clones));
         assert!(text.len() <= hooks::HOOK_CONTEXT_MAX_BYTES);
         assert!(text.contains(&format!("golden generation {}", iteration + 1)));
         assert!(text.contains("rules:"));
         assert!(text.lines().count() <= hooks::HOOK_CONTEXT_CLONES_MAX + 7);
-        assert!(
-            text.lines()
-                .all(|line| line.chars().count() <= hooks::HOOK_LINE_MAX_CHARS)
-        );
+        assert!(text.lines().all(|line| line.chars().count() <= hooks::HOOK_LINE_MAX_CHARS));
         if count > hooks::HOOK_CONTEXT_CLONES_MAX {
             assert!(text.contains("more clone(s) omitted"));
         }
@@ -1409,11 +1303,7 @@ fn macos_image_format_selection_and_probe_property() {
     }
     assert!(macos_image::parse_image_request(Some("bogus")).is_err());
     assert!(macos_image::parse_image_request(Some(&"x".repeat(4097))).is_err());
-    assert!(
-        macos_image::parse_image_request(Some("auto"))
-            .unwrap()
-            .is_none()
-    );
+    assert!(macos_image::parse_image_request(Some("auto")).unwrap().is_none());
     assert_eq!(
         macos_image::parse_image_request(Some("ASIF")).unwrap(),
         Some(MacosImageFormat::Asif)
@@ -1428,16 +1318,9 @@ fn macos_image_format_selection_and_probe_property() {
     assert!(!macos_image::help_mentions_asif("basif is not asiff"));
     assert_eq!(MacosImageFormat::Asif.label(), "asif");
     assert_eq!(MacosImageFormat::Sparse.label(), "sparseimage");
-    assert_ne!(
-        MacosImageFormat::Asif.file_name(),
-        MacosImageFormat::Sparse.file_name()
-    );
+    assert_ne!(MacosImageFormat::Asif.file_name(), MacosImageFormat::Sparse.file_name());
     assert!(MacosImageFormat::Asif.file_name().ends_with(".asif"));
-    assert!(
-        MacosImageFormat::Sparse
-            .file_name()
-            .ends_with(".sparseimage")
-    );
+    assert!(MacosImageFormat::Sparse.file_name().ends_with(".sparseimage"));
     for supported in [false, true] {
         assert_eq!(
             macos_image::select_image_format(Some(MacosImageFormat::Sparse), supported),
@@ -1464,11 +1347,7 @@ fn tui_navigation_render_and_decode_property() {
     assert!(first.contains("alpha-11"));
     assert!(!first.contains("alpha-12"));
     assert!(first.lines().count() <= tui::TUI_ROWS_MAX + 4);
-    assert!(
-        first
-            .lines()
-            .all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH)
-    );
+    assert!(first.lines().all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH));
     for _ in 0..50 {
         assert_eq!(state.handle(TuiKey::Down), tui::TuiAction::None);
     }
@@ -1477,20 +1356,14 @@ fn tui_navigation_render_and_decode_property() {
     assert!(last.contains("alpha-19"));
     assert!(last.lines().any(|line| line.starts_with("> alpha-19")));
     assert!(!last.contains("> alpha-11"));
-    assert_eq!(
-        state.handle(TuiKey::Mount),
-        tui::TuiAction::Mount("alpha-19".to_string())
-    );
+    assert_eq!(state.handle(TuiKey::Mount), tui::TuiAction::Mount("alpha-19".to_string()));
     assert_eq!(state.handle(TuiKey::Remove), tui::TuiAction::None);
     assert!(state.message().contains("press y to confirm"));
     assert_eq!(state.handle(TuiKey::Down), tui::TuiAction::None);
     assert_eq!(state.selected(), 19);
     assert!(state.message().contains("cancelled"));
     assert_eq!(state.handle(TuiKey::Remove), tui::TuiAction::None);
-    assert_eq!(
-        state.handle(TuiKey::Confirm),
-        tui::TuiAction::Remove("alpha-19".to_string())
-    );
+    assert_eq!(state.handle(TuiKey::Confirm), tui::TuiAction::Remove("alpha-19".to_string()));
     assert_eq!(state.handle(TuiKey::Confirm), tui::TuiAction::None);
     assert!(state.message().contains("nothing to confirm"));
     assert_eq!(state.handle(TuiKey::Refresh), tui::TuiAction::Refresh);
@@ -1509,11 +1382,7 @@ fn tui_navigation_render_and_decode_property() {
     let single = state.render();
     assert!(single.contains("> only"));
     assert!(single.contains("mounted"));
-    assert!(
-        single
-            .lines()
-            .all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH)
-    );
+    assert!(single.lines().all(|line| line.chars().count() <= tui::TUI_LINE_WIDTH));
 
     let mut empty = TuiState::new(Vec::new()).unwrap();
     assert_eq!(empty.handle(TuiKey::Down), tui::TuiAction::None);
@@ -1558,41 +1427,44 @@ fn fast_repo_discovery_and_refs_match_git_property() {
     let repo = init_repo(&root);
     let main = repo.main_root.clone();
     let linked = root.at(&["linked"]);
-    git::run(
-        &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "linked-branch",
-            linked.to_str().unwrap(),
-        ],
-    )
-    .unwrap();
+    git::run(&main, &["worktree", "add", "-q", "-b", "linked-branch", linked.to_str().unwrap()])
+        .unwrap();
     fs::create_dir_all(linked.join("src")).unwrap();
     let head = git::head_commit(&main).unwrap();
     git::create_branch(&main, "fast-loose", &head).unwrap();
     git::create_branch(&main, "fast-packed", &head).unwrap();
+    let reflog = repo.common_dir.join("logs/refs/heads/fast-loose");
+    let fields: Vec<String> =
+        fs::read_to_string(&reflog).unwrap().split_whitespace().map(str::to_string).collect();
+    assert_eq!(fields.len(), 6);
+    assert_eq!(fields[0], "0".repeat(head.len()));
+    assert_eq!(fields[1], head);
+    assert_eq!(fields[2], "Prop");
+    assert_eq!(fields[3], "<prop@example.com>");
+    assert!(fields[4].parse::<u64>().is_ok());
+    assert!(fields[5].starts_with(['+', '-']) && fields[5].len() == 5);
+    assert!(git::create_branch(&main, "fast-loose", &head).unwrap_err().contains("already exists"));
+    git::create_branch(&main, "direct/nested", &head).unwrap();
+    git::create_branch(&main, "direct-drop", &head).unwrap();
+    git::create_branch(&main, "packed-drop", &head).unwrap();
+    git::create_branch(&main, "merged-drop", &head).unwrap();
+    git::delete_branch(&main, "merged-drop").unwrap();
+    assert!(git::branch_head(&main, "merged-drop").is_none());
+    assert!(!repo.common_dir.join("refs/heads/merged-drop").exists());
+    assert!(!repo.common_dir.join("logs/refs/heads/merged-drop").exists());
+    git::delete_created_branch(&main, "direct-drop", &head).unwrap();
+    assert!(git::branch_head(&main, "direct-drop").is_none());
+    assert!(!repo.common_dir.join("logs/refs/heads/direct-drop").exists());
     git::run(&main, &["pack-refs", "--all"]).unwrap();
-    for dir in [
-        main.clone(),
-        main.join("src"),
-        linked.clone(),
-        linked.join("src"),
-    ] {
+    git::delete_created_branch(&main, "packed-drop", &head).unwrap();
+    assert!(git::branch_head(&main, "packed-drop").is_none());
+    for dir in [main.clone(), main.join("src"), linked.clone(), linked.join("src")] {
         let discovered = Repo::discover_in(&dir).unwrap();
-        let common = git::run(
-            &dir,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .unwrap();
+        let common =
+            git::run(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).unwrap();
         assert_eq!(discovered.common_dir, PathBuf::from(common.trim()));
         assert_eq!(discovered.main_root, main);
-        assert_eq!(
-            discovered.state_dir,
-            discovered.common_dir.join("supertree")
-        );
+        assert_eq!(discovered.state_dir, discovered.common_dir.join("supertree"));
         assert_eq!(
             discovered.clone_root,
             discovered
@@ -1603,32 +1475,17 @@ fn fast_repo_discovery_and_refs_match_git_property() {
         );
     }
     for branch in ["main", "fast-loose", "fast-packed", "linked-branch"] {
-        let expected = git::run(
-            &main,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            git::branch_head(&main, branch).unwrap(),
-            expected.trim(),
-            "branch {branch}"
-        );
+        let expected =
+            git::run(&main, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+                .unwrap();
+        assert_eq!(git::branch_head(&main, branch).unwrap(), expected.trim(), "branch {branch}");
     }
     assert!(git::branch_head(&main, "does-not-exist").is_none());
     assert_eq!(git::head_commit(&main).unwrap(), head);
     assert_eq!(git::head_commit(&linked).unwrap(), head);
     git::run(&linked, &["checkout", "--detach", "-q", &head]).unwrap();
     assert_eq!(git::head_commit(&linked).unwrap(), head);
-    git::run(
-        &main,
-        &["worktree", "remove", "--force", linked.to_str().unwrap()],
-    )
-    .unwrap();
+    git::run(&main, &["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
     let missing = main.join("does-not-exist");
     assert!(Repo::discover_in(&missing).is_err());
 }
@@ -1669,61 +1526,29 @@ fn copy_directories_and_globs_property() {
         &destination,
     )
     .unwrap();
-    assert_eq!(
-        fs::read_to_string(destination.join(".env.local")).unwrap(),
-        "A=1\n"
-    );
-    assert_eq!(
-        fs::read_to_string(destination.join(".env.staging")).unwrap(),
-        "STAGE=1\n"
-    );
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/config/app.toml")).unwrap(),
-        "app=1\n"
-    );
+    assert_eq!(fs::read_to_string(destination.join(".env.local")).unwrap(), "A=1\n");
+    assert_eq!(fs::read_to_string(destination.join(".env.staging")).unwrap(), "STAGE=1\n");
+    assert_eq!(fs::read_to_string(destination.join("secrets/config/app.toml")).unwrap(), "app=1\n");
     assert_eq!(
         fs::read_to_string(destination.join("secrets/config/nested/n.conf")).unwrap(),
         "n=1\n"
     );
     assert!(destination.join("secrets/config/empty").is_dir());
     let link = destination.join("secrets/config/link");
-    assert!(
-        fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     assert_eq!(fs::read_link(&link).unwrap(), PathBuf::from("../root.txt"));
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/root.txt")).unwrap(),
-        "root\n"
-    );
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/root2.txt")).unwrap(),
-        "root2\n"
-    );
+    assert_eq!(fs::read_to_string(destination.join("secrets/root.txt")).unwrap(), "root\n");
+    assert_eq!(fs::read_to_string(destination.join("secrets/root2.txt")).unwrap(), "root2\n");
     assert!(!destination.join("secrets/root.log").exists());
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/top.json")).unwrap(),
-        "top\n"
-    );
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/deep/one/a.json")).unwrap(),
-        "a\n"
-    );
-    assert_eq!(
-        fs::read_to_string(destination.join("secrets/deep/two/b.json")).unwrap(),
-        "b\n"
-    );
+    assert_eq!(fs::read_to_string(destination.join("secrets/top.json")).unwrap(), "top\n");
+    assert_eq!(fs::read_to_string(destination.join("secrets/deep/one/a.json")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(destination.join("secrets/deep/two/b.json")).unwrap(), "b\n");
     assert!(!destination.join("secrets/deep/two/c.txt").exists());
     assert!(!destination.join("missing").exists());
 
     fs::write(source.join(".env.local"), "A=2\n").unwrap();
     local::copy_local_files(&repo, &[".env*".to_string()], &destination).unwrap();
-    assert_eq!(
-        fs::read_to_string(destination.join(".env.local")).unwrap(),
-        "A=2\n"
-    );
+    assert_eq!(fs::read_to_string(destination.join(".env.local")).unwrap(), "A=2\n");
 
     let starstar_dest = root.at(&["starstar"]);
     local::copy_local_files(&repo, &["secrets/config/**".to_string()], &starstar_dest).unwrap();
@@ -1791,9 +1616,7 @@ fn new_base_and_existing_branch_property() {
     assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
     assert!(git::run(&repo.main_root, &["commit", "-qm", "main2"]).is_ok());
     let c2 = git::head_commit(&repo.main_root).unwrap();
-    let golden_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta"))
-        .unwrap()
-        .commit;
+    let golden_commit = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta")).unwrap().commit;
     assert_eq!(golden_commit, c1);
 
     let existing = clone::new_clone_with(
@@ -1801,25 +1624,16 @@ fn new_base_and_existing_branch_property() {
         &backend,
         &tasks,
         "side",
-        &clone::NewOptions {
-            existing: true,
-            ..Default::default()
-        },
+        &clone::NewOptions { existing: true, ..Default::default() },
     )
     .unwrap();
     assert_eq!(
         git::head_commit(&existing).unwrap(),
         git::branch_head(&repo.main_root, "side").unwrap()
     );
-    assert_eq!(
-        fs::read_to_string(existing.join("src/a.txt")).unwrap(),
-        "side\n"
-    );
+    assert_eq!(fs::read_to_string(existing.join("src/a.txt")).unwrap(), "side\n");
     assert!(git::status_porcelain(&existing).unwrap().is_empty());
-    assert_eq!(
-        fs::read_to_string(existing.join("node_modules/x.js")).unwrap(),
-        "installed\n"
-    );
+    assert_eq!(fs::read_to_string(existing.join("node_modules/x.js")).unwrap(), "installed\n");
     let duplicate = clone::new_clone_with(
         &repo,
         &backend,
@@ -1849,33 +1663,20 @@ fn new_base_and_existing_branch_property() {
         &backend,
         &tasks,
         "from-base",
-        &clone::NewOptions {
-            base: Some(c2.clone()),
-            ..Default::default()
-        },
+        &clone::NewOptions { base: Some(c2.clone()), ..Default::default() },
     )
     .unwrap();
     assert_eq!(git::head_commit(&based).unwrap(), c2);
-    assert_eq!(
-        fs::read_to_string(based.join("src/a.txt")).unwrap(),
-        "main2\n"
-    );
+    assert_eq!(fs::read_to_string(based.join("src/a.txt")).unwrap(), "main2\n");
     assert!(git::status_porcelain(&based).unwrap().is_empty());
-    assert_eq!(
-        fs::read_to_string(based.join("node_modules/x.js")).unwrap(),
-        "installed\n"
-    );
+    assert_eq!(fs::read_to_string(based.join("node_modules/x.js")).unwrap(), "installed\n");
     assert!(
         clone::new_clone_with(
             &repo,
             &backend,
             &tasks,
             "bad",
-            &clone::NewOptions {
-                base: Some(c1),
-                existing: true,
-                ..Default::default()
-            }
+            &clone::NewOptions { base: Some(c1), existing: true, ..Default::default() }
         )
         .is_err()
     );
@@ -1898,27 +1699,15 @@ fn fork_preserves_commits_and_uncommitted_changes() {
     let fork = clone::fork_clone(&repo, &backend, "src", "fork-branch", None).unwrap();
     assert_ne!(fork, source);
     assert_eq!(git::head_commit(&fork).unwrap(), source_head);
-    assert_eq!(
-        git::branch_head(&repo.main_root, "fork-branch").unwrap(),
-        source_head
-    );
-    assert_eq!(
-        fs::read_to_string(fork.join("src/a.txt")).unwrap(),
-        "dirty-fork\n"
-    );
+    assert_eq!(git::branch_head(&repo.main_root, "fork-branch").unwrap(), source_head);
+    assert_eq!(fs::read_to_string(fork.join("src/a.txt")).unwrap(), "dirty-fork\n");
     assert!(!git::status_porcelain(&fork).unwrap().is_empty());
-    assert_eq!(
-        fs::read_to_string(fork.join("node_modules/x.js")).unwrap(),
-        "installed\n"
-    );
+    assert_eq!(fs::read_to_string(fork.join("node_modules/x.js")).unwrap(), "installed\n");
     assert_eq!(git::head_commit(&source).unwrap(), source_head);
     assert_invariants(&repo, &backend);
     assert!(clone::fork_clone(&repo, &backend, "missing", "other-fork", None).is_err());
     assert!(clone::fork_clone(&repo, &backend, "src", "fork-branch", Some("fork-second")).is_err());
-    assert_eq!(
-        git::branch_head(&repo.main_root, "fork-branch").unwrap(),
-        source_head
-    );
+    assert_eq!(git::branch_head(&repo.main_root, "fork-branch").unwrap(), source_head);
     assert!(!repo.clone_dir("fork-second").exists());
     assert_invariants(&repo, &backend);
     trash::remove(&repo, &backend, &tasks, "src", true, false).unwrap();
@@ -1976,12 +1765,7 @@ fn gc_purges_expired_trash_and_cleans_stale_clone_artifacts() {
     trash::remove(&repo, &backend, &tasks, "old", false, false).unwrap();
     let items = trash::list(&repo).unwrap();
     assert_eq!(items.len(), 2);
-    let old_id = items
-        .iter()
-        .find(|item| item.entry.name == "old")
-        .unwrap()
-        .id
-        .clone();
+    let old_id = items.iter().find(|item| item.entry.name == "old").unwrap().id.clone();
     let old_path = repo.trash_dir().join(&old_id).join("entry");
     let mut data = TrashEntry::load(&old_path).unwrap();
     data.created_at = 1;
@@ -2059,22 +1843,16 @@ fn gc_cleans_orphan_branches_only_when_stale_unmoved_and_unused() {
     git::create_branch(&repo.main_root, "ghost", &c1).unwrap();
     let ghost_state = repo.clone_dir("ghost");
     fs::create_dir_all(&ghost_state).unwrap();
-    CreatingMeta {
-        branch: "ghost".to_string(),
-        head: c1.clone(),
-    }
-    .save(&ghost_state.join("creating"))
-    .unwrap();
+    CreatingMeta { branch: "ghost".to_string(), head: c1.clone() }
+        .save(&ghost_state.join("creating"))
+        .unwrap();
 
     git::create_branch(&repo.main_root, "active", &c1).unwrap();
     let active_state = repo.clone_dir("active");
     fs::create_dir_all(&active_state).unwrap();
-    CreatingMeta {
-        branch: "active".to_string(),
-        head: c1.clone(),
-    }
-    .save(&active_state.join("creating"))
-    .unwrap();
+    CreatingMeta { branch: "active".to_string(), head: c1.clone() }
+        .save(&active_state.join("creating"))
+        .unwrap();
     let active_lock = FileLock::acquire(&active_state.join("creating.lock")).unwrap();
     git::register_worktree(
         &repo.common_dir,
@@ -2090,12 +1868,9 @@ fn gc_cleans_orphan_branches_only_when_stale_unmoved_and_unused() {
     git::create_branch(&repo.main_root, "moved", &c1).unwrap();
     let moved_state = repo.clone_dir("moved");
     fs::create_dir_all(&moved_state).unwrap();
-    CreatingMeta {
-        branch: "moved".to_string(),
-        head: c1.clone(),
-    }
-    .save(&moved_state.join("creating"))
-    .unwrap();
+    CreatingMeta { branch: "moved".to_string(), head: c1.clone() }
+        .save(&moved_state.join("creating"))
+        .unwrap();
     fs::write(repo.main_root.join("src/a.txt"), "c2\n").unwrap();
     assert!(git::run(&repo.main_root, &["add", "-A"]).is_ok());
     assert!(git::run(&repo.main_root, &["commit", "-qm", "c2"]).is_ok());
@@ -2105,12 +1880,9 @@ fn gc_cleans_orphan_branches_only_when_stale_unmoved_and_unused() {
     let held_state = repo.clone_dir("held-main");
     fs::create_dir_all(&held_state).unwrap();
     let main_head = git::branch_head(&repo.main_root, "main").unwrap();
-    CreatingMeta {
-        branch: "main".to_string(),
-        head: main_head.clone(),
-    }
-    .save(&held_state.join("creating"))
-    .unwrap();
+    CreatingMeta { branch: "main".to_string(), head: main_head.clone() }
+        .save(&held_state.join("creating"))
+        .unwrap();
 
     git::create_branch(&repo.main_root, "corrupt", &c1).unwrap();
     let corrupt_state = repo.clone_dir("corrupt");
@@ -2124,10 +1896,7 @@ fn gc_cleans_orphan_branches_only_when_stale_unmoved_and_unused() {
     assert!(!moved_state.exists());
     assert_eq!(git::branch_head(&repo.main_root, "moved").unwrap(), c2);
     assert!(!held_state.exists());
-    assert_eq!(
-        git::branch_head(&repo.main_root, "main").unwrap(),
-        main_head
-    );
+    assert_eq!(git::branch_head(&repo.main_root, "main").unwrap(), main_head);
     assert!(!corrupt_state.exists());
     assert_eq!(git::branch_head(&repo.main_root, "corrupt").unwrap(), c1);
     assert!(active_state.exists());
@@ -2213,10 +1982,8 @@ fn toolchain_detection_property() {
             }
         };
         let detected_steps = supertree_core::local::detect_warm_steps_with(&dir, &tool_on);
-        let detected: Vec<String> = detected_steps
-            .iter()
-            .map(|step| step.command.clone())
-            .collect();
+        let detected: Vec<String> =
+            detected_steps.iter().map(|step| step.command.clone()).collect();
         let js_detected = detected.iter().any(|cmd| {
             cmd.starts_with("pnpm ")
                 || cmd.starts_with("yarn ")
@@ -2265,24 +2032,14 @@ fn incremental_refresh_skips_only_unchanged_watched_steps() {
     golden::init(
         &repo,
         &backend,
-        BuildOptions {
-            pool_depth: Some(1),
-            warm_steps: Some(steps),
-            ..Default::default()
-        },
+        BuildOptions { pool_depth: Some(1), warm_steps: Some(steps), ..Default::default() },
     )
     .unwrap();
     let first = GoldenMeta::load(&repo.golden_gen_dir(1).join("meta")).unwrap();
     assert_eq!(first.step_hashes.len(), 2);
     let initial = clone::new_clone(&repo, &backend, &tasks, "initial", None).unwrap();
-    assert_eq!(
-        fs::read_to_string(initial.join("node_modules/package-count")).unwrap(),
-        "1"
-    );
-    assert_eq!(
-        fs::read_to_string(initial.join("node_modules/build-count")).unwrap(),
-        "1"
-    );
+    assert_eq!(fs::read_to_string(initial.join("node_modules/package-count")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(initial.join("node_modules/build-count")).unwrap(), "1");
     trash::remove(&repo, &backend, &tasks, "initial", false, true).unwrap();
     trash::empty(&repo, &backend).unwrap();
 
@@ -2303,39 +2060,20 @@ fn incremental_refresh_skips_only_unchanged_watched_steps() {
         "11",
         "changed step must rerun once on top of derived state"
     );
-    assert_eq!(
-        fs::read_to_string(after.join("node_modules/build.txt")).unwrap(),
-        "build\n"
-    );
-    assert_eq!(
-        fs::read_to_string(after.join("node_modules/x.js")).unwrap(),
-        "installed\n"
-    );
+    assert_eq!(fs::read_to_string(after.join("node_modules/build.txt")).unwrap(), "build\n");
+    assert_eq!(fs::read_to_string(after.join("node_modules/x.js")).unwrap(), "installed\n");
     assert_eq!(git::status_porcelain(&after).unwrap(), "");
     assert_eq!(fs::read_to_string(after.join("src/a.txt")).unwrap(), "v2\n");
     assert_eq!(fs::read_to_string(after.join("src/b.txt")).unwrap(), "b1\n");
     trash::remove(&repo, &backend, &tasks, "after", false, true).unwrap();
     trash::empty(&repo, &backend).unwrap();
 
-    let full = golden::refresh(
-        &repo,
-        &backend,
-        BuildOptions {
-            full: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let full = golden::refresh(&repo, &backend, BuildOptions { full: true, ..Default::default() })
+        .unwrap();
     assert_eq!(full.generation, 3);
     let clean = clone::new_clone(&repo, &backend, &tasks, "clean", None).unwrap();
-    assert_eq!(
-        fs::read_to_string(clean.join("node_modules/package-count")).unwrap(),
-        "1"
-    );
-    assert_eq!(
-        fs::read_to_string(clean.join("node_modules/build-count")).unwrap(),
-        "1"
-    );
+    assert_eq!(fs::read_to_string(clean.join("node_modules/package-count")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(clean.join("node_modules/build-count")).unwrap(), "1");
     trash::remove(&repo, &backend, &tasks, "clean", false, true).unwrap();
     trash::empty(&repo, &backend).unwrap();
     golden::deinit(&repo, &backend).unwrap();
@@ -2372,18 +2110,10 @@ fn checkpoint_rewind_roundtrip_and_rollback() {
     checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap();
     assert_eq!(git::head_commit(&wt).unwrap(), c1);
     assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap1\n");
-    assert_eq!(
-        fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(),
-        "one\n"
-    );
+    assert_eq!(fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(), "one\n");
     let index_meta = fs::metadata(repo.admin_dir(&repo.admin_name("b1")).join("index")).unwrap();
     assert!(
-        index_meta
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
+        index_meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
             <= 1,
         "rewind must mark the restored index racy for content recheck"
     );
@@ -2393,10 +2123,7 @@ fn checkpoint_rewind_roundtrip_and_rollback() {
     checkpoints::rewind(&repo, &backend, "b1", &cp2.id, false).unwrap();
     assert_eq!(git::head_commit(&wt).unwrap(), c2);
     assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "snap2\n");
-    assert_eq!(
-        fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(),
-        "two\n"
-    );
+    assert_eq!(fs::read_to_string(wt.join("node_modules/state.txt")).unwrap(), "two\n");
     assert!(!git::status_porcelain(&wt).unwrap().trim().is_empty());
     assert_admin_matches(&repo, "b1");
 
@@ -2405,10 +2132,7 @@ fn checkpoint_rewind_roundtrip_and_rollback() {
     let error = checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap_err();
     assert!(error.contains("simulated checkpoint restore failure"));
     assert_eq!(git::head_commit(&wt).unwrap(), c2);
-    assert_eq!(
-        fs::read_to_string(wt.join("src/a.txt")).unwrap(),
-        "live-before-failure\n"
-    );
+    assert_eq!(fs::read_to_string(wt.join("src/a.txt")).unwrap(), "live-before-failure\n");
     assert_admin_matches(&repo, "b1");
 
     checkpoints::rewind(&repo, &backend, "b1", &cp1.id, false).unwrap();
@@ -2497,10 +2221,7 @@ fn service_rendering_and_validation_property() {
             log_path: Some(log.clone()),
         };
         let plist = service::render_launchd_plist(&spec).unwrap();
-        assert!(plist.contains(&format!(
-            "<string>{}</string>",
-            service::launchd_label(&key)
-        )));
+        assert!(plist.contains(&format!("<string>{}</string>", service::launchd_label(&key))));
         assert!(plist.contains(&format!("<integer>{}</integer>", minutes * 60)));
         assert!(!plist.contains("<bin"));
         assert!(plist.contains("&lt;"));

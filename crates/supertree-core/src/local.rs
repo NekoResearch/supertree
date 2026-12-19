@@ -59,14 +59,10 @@ fn read_sorted_entries(dir: &Path, cap: usize) -> Res<Vec<(OsString, FileType)>>
     for entry in entries {
         let entry = entry.map_err(|e| format!("entry in {}: {e}", dir.display()))?;
         if children.len() >= cap {
-            return fail(format!(
-                "directory {} exceeds bound of {cap} entries",
-                dir.display()
-            ));
+            return fail(format!("directory {} exceeds bound of {cap} entries", dir.display()));
         }
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("type {}: {e}", entry.path().display()))?;
+        let file_type =
+            entry.file_type().map_err(|e| format!("type {}: {e}", entry.path().display()))?;
         children.push((entry.file_name(), file_type));
     }
     children.sort_by(|a, b| a.0.cmp(&b.0));
@@ -78,9 +74,7 @@ fn insert_match(matches: &mut BTreeSet<PathBuf>, candidate: PathBuf) -> Res<()> 
     assert!(candidate.is_absolute());
     assert!(matches.len() <= COPY_MATCHES_MAX);
     if matches.insert(candidate) && matches.len() > COPY_MATCHES_MAX {
-        return fail(format!(
-            "copy pattern matched more than {COPY_MATCHES_MAX} paths"
-        ));
+        return fail(format!("copy pattern matched more than {COPY_MATCHES_MAX} paths"));
     }
     Ok(())
 }
@@ -264,10 +258,7 @@ pub fn copy_local_files(repo: &Repo, copy_paths: &[String], destination: &Path) 
         let sources = resolve_sources(&repo.main_root, relative)?;
         let mut copied_dirs: Vec<PathBuf> = Vec::new();
         for source in sources {
-            if copied_dirs
-                .iter()
-                .any(|directory| source.starts_with(directory))
-            {
+            if copied_dirs.iter().any(|directory| source.starts_with(directory)) {
                 continue;
             }
             let relative_source = source
@@ -322,10 +313,7 @@ pub fn detect_warm_steps_with(root: &Path, available: &dyn Fn(&str) -> bool) -> 
             &["package.json", "yarn.lock"],
         ));
     } else if package && has("package-lock.json") && available("npm") {
-        steps.push(WarmStep::with_watch(
-            "npm ci",
-            &["package.json", "package-lock.json"],
-        ));
+        steps.push(WarmStep::with_watch("npm ci", &["package.json", "package-lock.json"]));
     } else if package && (has("bun.lock") || has("bun.lockb")) && available("bun") {
         steps.push(WarmStep::with_watch(
             "bun install --frozen-lockfile",
@@ -333,27 +321,15 @@ pub fn detect_warm_steps_with(root: &Path, available: &dyn Fn(&str) -> bool) -> 
         ));
     }
     if has("uv.lock") && available("uv") {
-        steps.push(WarmStep::with_watch(
-            "uv sync --frozen",
-            &["pyproject.toml", "uv.lock"],
-        ));
+        steps.push(WarmStep::with_watch("uv sync --frozen", &["pyproject.toml", "uv.lock"]));
     } else if has("poetry.lock") && available("poetry") {
-        steps.push(WarmStep::with_watch(
-            "poetry install",
-            &["pyproject.toml", "poetry.lock"],
-        ));
+        steps.push(WarmStep::with_watch("poetry install", &["pyproject.toml", "poetry.lock"]));
     }
     if has("Gemfile.lock") && available("bundle") {
-        steps.push(WarmStep::with_watch(
-            "bundle install",
-            &["Gemfile", "Gemfile.lock"],
-        ));
+        steps.push(WarmStep::with_watch("bundle install", &["Gemfile", "Gemfile.lock"]));
     }
     if has("go.mod") && has("go.sum") && available("go") {
-        steps.push(WarmStep::with_watch(
-            "go mod download",
-            &["go.mod", "go.sum"],
-        ));
+        steps.push(WarmStep::with_watch("go mod download", &["go.mod", "go.sum"]));
     }
     if has("composer.lock") && available("composer") {
         steps.push(WarmStep::with_watch(

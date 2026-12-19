@@ -22,10 +22,7 @@ pub struct WarmStep {
 
 impl WarmStep {
     pub fn command(command: impl Into<String>) -> Self {
-        Self {
-            command: command.into(),
-            watch: Vec::new(),
-        }
+        Self { command: command.into(), watch: Vec::new() }
     }
 
     pub fn with_watch(command: impl Into<String>, watch: &[&str]) -> Self {
@@ -70,22 +67,12 @@ impl Config {
             }
         }
         validate_warm_steps(&warm_steps)?;
-        let copy_paths: Vec<String> = pairs
-            .iter()
-            .filter(|(key, _)| key == "copy")
-            .map(|(_, value)| value.clone())
-            .collect();
+        let copy_paths: Vec<String> =
+            pairs.iter().filter(|(key, _)| key == "copy").map(|(_, value)| value.clone()).collect();
         validate_copy_paths(&copy_paths)?;
         let trash_keep_days = kv_optional_u32(&pairs, "trash_keep_days", TRASH_KEEP_DAYS_DEFAULT)?;
         validate_trash_keep_days(trash_keep_days)?;
-        Ok(Self {
-            base,
-            image_size,
-            pool_depth,
-            warm_steps,
-            copy_paths,
-            trash_keep_days,
-        })
+        Ok(Self { base, image_size, pool_depth, warm_steps, copy_paths, trash_keep_days })
     }
 
     pub fn save(&self, path: &Path) -> Res<()> {
@@ -140,9 +127,7 @@ pub fn validate_warm_steps(steps: &[WarmStep]) -> Res<()> {
 
 pub fn validate_trash_keep_days(days: u32) -> Res<()> {
     if days > TRASH_KEEP_DAYS_MAX {
-        return fail(format!(
-            "trash keep days must be between 0 and {TRASH_KEEP_DAYS_MAX}"
-        ));
+        return fail(format!("trash keep days must be between 0 and {TRASH_KEEP_DAYS_MAX}"));
     }
     Ok(())
 }
@@ -161,9 +146,7 @@ pub fn validate_copy_paths(paths: &[String]) -> Res<()> {
         for segment in value.split('/') {
             count += 1;
             if segment.is_empty() || segment == "." || segment == ".." {
-                return fail(format!(
-                    "copy path must contain only normal components: {value}"
-                ));
+                return fail(format!("copy path must contain only normal components: {value}"));
             }
             if segment == ".git" {
                 return fail(format!("copy path must not reference .git: {value}"));
@@ -241,10 +224,7 @@ impl PoolMeta {
         if generation == 0 {
             return fail("pool generation must be >= 1");
         }
-        Ok(Self {
-            generation,
-            commit: kv_one(&pairs, "commit")?,
-        })
+        Ok(Self { generation, commit: kv_one(&pairs, "commit")? })
     }
 
     pub fn save(&self, path: &Path) -> Res<()> {
@@ -252,10 +232,7 @@ impl PoolMeta {
         assert!(self.generation >= 1);
         kv_write(
             path,
-            &[
-                ("generation", self.generation.to_string()),
-                ("commit", self.commit.clone()),
-            ],
+            &[("generation", self.generation.to_string()), ("commit", self.commit.clone())],
         )
     }
 }
@@ -335,10 +312,7 @@ impl CreatingMeta {
             return fail(format!("invalid branch name `{}`", self.branch));
         }
         git::validate_commit(&self.head)?;
-        kv_write(
-            path,
-            &[("branch", self.branch.clone()), ("head", self.head.clone())],
-        )
+        kv_write(path, &[("branch", self.branch.clone()), ("head", self.head.clone())])
     }
 }
 
