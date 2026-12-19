@@ -176,6 +176,37 @@ header.site-header {
   transform: scale(1.05);
 }
 
+.github-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line-soft);
+  border-radius: 50%;
+  background: var(--card-light);
+  color: var(--ink-black);
+  text-decoration: none;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease, transform 0.25s var(--ease-out);
+}
+
+.github-link:hover {
+  border-color: var(--ink-black);
+  background: var(--ink-black);
+  color: var(--canvas-white);
+  transform: translateY(-1px);
+}
+
+.github-link:focus-visible {
+  outline: 2px solid var(--ink-black);
+  outline-offset: 3px;
+}
+
+.github-link svg {
+  display: block;
+}
+
 /* Landing bento */
 .bento-grid {
   display: grid;
@@ -938,6 +969,16 @@ footer.site-footer {
   .brand-sub {
     font-size: 9px;
     letter-spacing: 0.1em;
+  }
+
+  .github-link {
+    width: 38px;
+    height: 38px;
+  }
+
+  .github-link svg {
+    width: 18px;
+    height: 18px;
   }
 
   .menu-list {

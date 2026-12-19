@@ -19,7 +19,7 @@ agents need separate branches from one repo at once.
 Install with the `skills` CLI:
 
 ```sh
-npx skills add swaingotnochill/supertree --skill supertree --global
+npx skills add NekoResearch/supertree --skill supertree --global
 ```
 
 Add `--agent claude-code` or `--agent opencode` to target a specific agent. To copy

@@ -9,7 +9,7 @@ Setting up a fresh worktree normally means reinstalling dependencies and rebuild
 Requirements: macOS APFS (`hdiutil`) or Linux with `btrfs-progs` and loop-mount permissions (directory-copy fallback is automatic), Git 2.31+, and Rust 1.88+ to build. No third-party crates.
 
 ```sh
-git clone https://github.com/swaingotnochill/supertree.git
+git clone https://github.com/NekoResearch/supertree.git
 cd supertree
 cargo build --release
 install -m 755 target/release/supertree ~/.local/bin/supertree
@@ -28,7 +28,7 @@ cd "$wt"
 Install the agent skill for Claude Code or OpenCode:
 
 ```sh
-npx skills add swaingotnochill/supertree --skill supertree --global
+npx skills add NekoResearch/supertree --skill supertree --global
 ```
 
 ## Features
