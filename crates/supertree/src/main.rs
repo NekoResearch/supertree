@@ -2,7 +2,13 @@ mod hooks;
 mod platform;
 mod service;
 mod tui;
-use std::{fs, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+};
 pub(crate) use supertree_core::ensure;
 use supertree_core::{
     backend::Backend,
@@ -19,40 +25,29 @@ use supertree_core::{
 const USAGE: &str = "supertree 0.14.0: instant copy-on-write git worktrees\n\nUSAGE\n  supertree init [--base <ref>] [--size <size>] [--pool <n>]\n                 [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n                 [--trash-keep-days <n>] [--no-detect]\n  supertree new <branch> [--name <name>] [--base <ref>] [--existing]\n  supertree fork <source> <branch> [--name <name>]\n  supertree ls\n  supertree tui\n  supertree du\n  supertree hook context\n  supertree hooks install [--target claude|opencode] [--scope project|user]\n  supertree hooks status [--target claude|opencode] [--scope project|user]\n  supertree hooks uninstall [--target claude|opencode] [--scope project|user]\n  supertree maintain [--refresh]\n  supertree service install [--interval <minutes>] [--no-refresh]\n  supertree service uninstall\n  supertree service status\n  supertree rm <name> [--force] [--delete-branch]\n  supertree trash [empty]\n  supertree restore <name|id>\n  supertree checkpoint <clone> [--label <text>]\n  supertree checkpoints <clone>\n  supertree rewind <clone> <id> [--force]\n  supertree checkpoint-drop <clone> <id>\n  supertree mount [name]\n  supertree refresh [--base <ref>] [--size <size>] [--pool <n>]\n                    [--warm <cmd>]... [--watch <path>]... [--copy <path>]...\n                    [--trash-keep-days <n>] [--full]\n  supertree gc\n  supertree deinit\n  supertree help | version\n";
 struct ProcessTasks;
 #[rustfmt::skip]
-unsafe extern "C" {
-    fn fork() -> i32; fn _exit(status: i32) -> !;
-    fn setpgid(pid: i32, pgid: i32) -> i32; fn dup2(oldfd: i32, newfd: i32) -> i32;
+impl Tasks for ProcessTasks {
+    fn refill(&self, repo: &Repo) { spawn_child(repo, &[OsString::from("__refill")], "refill.log"); }
+    fn reap(&self, repo: &Repo, trash_entry: &Path) { spawn_child(repo, &[OsString::from("__reap"), trash_entry.as_os_str().to_owned()], "reap.log"); }
 }
 #[rustfmt::skip]
-impl Tasks for ProcessTasks {
-    fn refill(&self, repo: &Repo) { background_child(repo, "refill.log", || pool::refill_background(repo, platform::backend().as_ref())); }
-    fn reap(&self, repo: &Repo, trash_entry: &Path) { background_child(repo, "reap.log", || trash::reap_background(repo, platform::backend().as_ref(), trash_entry)); }
+fn spawn_child(repo: &Repo, args: &[OsString], log_name: &str) {
+    assert!(!args.is_empty()); assert!(!log_name.is_empty());
+    let Ok(exe) = std::env::current_exe() else { return; };
+    let logs = repo.logs_dir(); let _ = fs::create_dir_all(&logs);
+    let mut command = Command::new(exe);
+    command.args(args).current_dir(&repo.main_root).stdin(Stdio::null()).process_group(0);
+    match fs::OpenOptions::new().create(true).append(true).open(logs.join(log_name)) {
+        Ok(file) => { let stderr = file.try_clone().ok(); command.stdout(Stdio::from(file)).stderr(stderr.map_or(Stdio::null(), Stdio::from)); }
+        Err(_) => { command.stdout(Stdio::null()).stderr(Stdio::null()); }
+    }
+    let _ = command.spawn();
 }
 fn context() -> Res<(Repo, Box<dyn Backend>)> { Ok((Repo::discover()?, platform::backend())) }
-#[rustfmt::skip]
-fn redirect_background(repo: &Repo, log_name: &str) {
-    use std::os::fd::AsRawFd;
-    assert!(repo.main_root.is_absolute()); assert!(!log_name.is_empty());
-    let null = fs::File::open("/dev/null");
-    if let Ok(file) = &null { let _ = unsafe { dup2(file.as_raw_fd(), 0) }; }
-    let logs = repo.logs_dir(); let _ = fs::create_dir_all(&logs);
-    let target = fs::OpenOptions::new().create(true).append(true).open(logs.join(log_name)).or_else(|_| fs::File::open("/dev/null"));
-    let Ok(target) = target else { return };
-    let _ = unsafe { dup2(target.as_raw_fd(), 1) }; let _ = unsafe { dup2(target.as_raw_fd(), 2) };
-}
-#[rustfmt::skip]
-fn background_child(repo: &Repo, log_name: &str, action: impl FnOnce() -> Res<()>) {
-    assert!(repo.main_root.is_absolute()); assert!(!log_name.is_empty());
-    let 0 = (unsafe { fork() }) else { return };
-    let _ = unsafe { setpgid(0, 0) }; let _ = std::env::set_current_dir(&repo.main_root); redirect_background(repo, log_name);
-    let Err(error) = action() else { unsafe { _exit(0) } };
-    eprintln!("supertree: {error}"); unsafe { _exit(1) }
-}
-#[rustfmt::skip]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Err(error) = dispatch(&args) else { return };
-    eprintln!("supertree: {error}"); std::process::exit(1);
+    eprintln!("supertree: {error}");
+    std::process::exit(1);
 }
 #[rustfmt::skip]
 fn dispatch(args: &[String]) -> Res<()> {

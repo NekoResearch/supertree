@@ -646,3 +646,21 @@ fn service_install_status_uninstall_and_maintain_cli() {
     has!(st!(&repo, &["maintain", "--refresh"]), "refreshed golden gen 2");
     ok!(&repo, &["deinit"]);
 }
+
+#[test]
+fn packed_repo_background_refill_cli() {
+    let (_sandbox, repo) = setup!("packed-refill");
+    assert!(git!(&repo, &["repack", "-ad"]).status.success());
+    init_ok!(&repo, "1", WARM, &[]);
+    let wt = pb!(st!(&repo, &["new", "packed"]));
+    let meta = repo.join(".git/supertree/pool/slot-1/meta");
+    for _ in 0..200 {
+        if meta.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(meta.is_file(), "background refill did not republish pool slot");
+    check!(clean!(&wt));
+    teardown!(&repo, &["packed"]);
+}
