@@ -6,6 +6,8 @@ members = ["crates/supertree-core", "crates/supertree"]
 version = "0.1.0-alpha"
 edition = "2024"
 license = "MIT"
+homepage = "https://nekoresearch.com/supertree"
+repository = "https://github.com/NekoResearch/supertree"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

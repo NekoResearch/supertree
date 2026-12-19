@@ -1,6 +1,6 @@
 # supertree site
 
-Static landing page and documentation for supertree.
+Static landing page and documentation for supertree: https://nekoresearch.com/supertree
 
 ## Files
 

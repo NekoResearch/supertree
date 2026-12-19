@@ -1,5 +1,7 @@
 # supertree
 
+[Website](https://nekoresearch.com/supertree) · [Source](https://github.com/NekoResearch/supertree)
+
 Supertree makes copy-on-write Git worktrees instant on macOS and Linux. It warms a golden checkout once, then creates each new branch as a real Git worktree in milliseconds with dependencies and ignored build output already present.
 
 Setting up a fresh worktree normally means reinstalling dependencies and rebuilding caches for every branch. supertree keeps one golden worktree in copy-on-write storage and clones it in O(1), so parallel branches are ready immediately and share disk space.
