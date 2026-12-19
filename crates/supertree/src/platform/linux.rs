@@ -27,22 +27,14 @@ enum Mode {
     Dir,
 }
 
-struct BtrfsBackend;
-
-struct DirBackend;
-
 pub struct LinuxBackend {
     cached: Cell<Option<Mode>>,
-    btrfs: BtrfsBackend,
-    dir: DirBackend,
 }
 
 impl LinuxBackend {
     pub fn new() -> Self {
         Self {
             cached: Cell::new(None),
-            btrfs: BtrfsBackend,
-            dir: DirBackend,
         }
     }
 
@@ -556,49 +548,55 @@ fn tree_bytes(root: &Path) -> u64 {
     total
 }
 
-impl Backend for BtrfsBackend {
+impl Backend for LinuxBackend {
     fn name(&self) -> &'static str {
-        "linux-btrfs"
+        "linux"
     }
 
     fn prepare_volume(&self, repo: &Repo, config: &Config) -> Res<()> {
-        repo.ensure_state()?;
-        if is_mountpoint(&repo.clone_root) {
-            return Ok(());
+        let forced = backend_override()?;
+        if forced == Some(Mode::Dir) {
+            self.set_mode(repo, Mode::Dir)?;
+            return prepare_dir_volume(repo);
         }
-        ensure_empty_mount_dir(&repo.clone_root)?;
-        let image = image_path(repo);
-        if !image.is_file() {
-            let size = parse_size(&config.image_size)?;
-            create_btrfs_image(repo, &image, size)?;
+        match prepare_btrfs_volume(repo, config) {
+            Ok(()) => self.set_mode(repo, Mode::Btrfs),
+            Err(error) => {
+                if forced == Some(Mode::Btrfs) {
+                    return Err(error);
+                }
+                let _ = teardown_btrfs_volume(repo);
+                let _ = fs::remove_file(repo.state_dir.join(IMAGE_FILE));
+                let _ = fs::remove_dir_all(repo.state_dir.join(SEED_DIR));
+                let _ = fs::remove_dir(&repo.clone_root);
+                eprintln!(
+                    "supertree: warning: btrfs backend unavailable ({error}); using directory copies"
+                );
+                self.set_mode(repo, Mode::Dir)?;
+                prepare_dir_volume(repo)
+            }
         }
-        mount_image(&image, &repo.clone_root)
     }
 
     fn ensure_volume(&self, repo: &Repo) -> Res<()> {
-        if is_mountpoint(&repo.clone_root) {
-            return Ok(());
+        match self.mode(repo) {
+            Mode::Btrfs => ensure_btrfs_volume(repo),
+            Mode::Dir => ensure_dir_volume(repo),
         }
-        let image = image_path(repo);
-        if !image.is_file() {
-            return fail(format!(
-                "btrfs storage is missing at {}; run `supertree init`",
-                image.display()
-            ));
-        }
-        mount_image(&image, &repo.clone_root)
     }
 
     fn volume_available(&self, repo: &Repo) -> bool {
-        is_mountpoint(&repo.clone_root)
+        match self.mode(repo) {
+            Mode::Btrfs => is_mountpoint(&repo.clone_root),
+            Mode::Dir => true,
+        }
     }
 
     fn teardown_volume(&self, repo: &Repo) -> Res<()> {
-        unmount_image(&repo.clone_root)?;
-        if is_mountpoint(&repo.clone_root) {
-            return fail(format!("still mounted at {}", repo.clone_root.display()));
+        match self.mode(repo) {
+            Mode::Btrfs => teardown_btrfs_volume(repo),
+            Mode::Dir => Ok(()),
         }
-        Ok(())
     }
 
     fn golden_begin(
@@ -609,20 +607,40 @@ impl Backend for BtrfsBackend {
         fresh: bool,
     ) -> Res<GoldenStart> {
         assert!(generation >= 1);
-        self.ensure_volume(repo)?;
+        let mode = self.mode(repo);
+        if mode == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
+        }
         let parent = golden_parent(repo);
-        fs::create_dir_all(&parent)
-            .map_err(|e| format!("create golden dir {}: {e}", parent.display()))?;
+        fs::create_dir_all(&parent).map_err(|e| match mode {
+            Mode::Btrfs => format!("create golden dir {}: {e}", parent.display()),
+            Mode::Dir => format!("create {}: {e}", parent.display()),
+        })?;
         let path = golden_subvolume(repo, generation);
-        if path.exists() {
-            subvolume_delete(&path)?;
+        if mode == Mode::Dir {
+            remove_dir_if_exists(&path)?;
         }
         let previous = generation > 1 && !fresh && golden_subvolume(repo, generation - 1).is_dir();
         let derived = previous && generation > 1;
-        if derived {
-            subvolume_snapshot(&golden_subvolume(repo, generation - 1), &path)?;
-        } else {
-            subvolume_create(&path)?;
+        match mode {
+            Mode::Btrfs => {
+                if path.exists() {
+                    subvolume_delete(&path)?;
+                }
+                if derived {
+                    subvolume_snapshot(&golden_subvolume(repo, generation - 1), &path)?;
+                } else {
+                    subvolume_create(&path)?;
+                }
+            }
+            Mode::Dir => {
+                if derived {
+                    copy_tree(&golden_subvolume(repo, generation - 1), &path)?;
+                } else {
+                    fs::create_dir_all(&path)
+                        .map_err(|e| format!("create {}: {e}", path.display()))?;
+                }
+            }
         }
         Ok(GoldenStart {
             root: path,
@@ -635,36 +653,41 @@ impl Backend for BtrfsBackend {
     }
 
     fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
-        if self.volume_available(repo) {
-            let path = golden_subvolume(repo, generation);
-            subvolume_delete(&path)?;
+        let path = golden_subvolume(repo, generation);
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if self.volume_available(repo) {
+                    subvolume_delete(&path)?;
+                }
+                Ok(())
+            }
+            Mode::Dir => remove_dir_if_exists(&path),
         }
-        Ok(())
     }
 
     fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()> {
-        if self.volume_available(repo) {
-            let path = golden_subvolume(repo, generation);
-            subvolume_delete(&path)?;
-        }
-        Ok(())
+        self.golden_discard(repo, generation)
     }
 
     fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        if !self.volume_available(repo) {
+        let mode = self.mode(repo);
+        if mode == Mode::Btrfs && !self.volume_available(repo) {
             return Ok(());
         }
         let parent = golden_parent(repo);
+        if mode == Mode::Dir {
+            return remove_dir_if_exists(&parent);
+        }
         let entries = match fs::read_dir(&parent) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return fail(format!("read {}: {e}", parent.display())),
         };
-        let mut paths = Vec::new();
-        for entry in entries.flatten() {
-            paths.push(entry.path());
-        }
-        for path in paths {
+        for path in entries
+            .flatten()
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+        {
             subvolume_delete(&path)?;
         }
         match fs::remove_dir(&parent) {
@@ -682,12 +705,17 @@ impl Backend for BtrfsBackend {
         _name: &str,
         target_mount: &Path,
     ) -> Res<()> {
-        self.ensure_volume(repo)?;
         let golden = golden_subvolume(repo, golden_generation);
-        if !golden.is_dir() {
-            return fail(format!("golden storage is missing: {}", golden.display()));
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                ensure_btrfs_volume(repo)?;
+                if !golden.is_dir() {
+                    return fail(format!("golden storage is missing: {}", golden.display()));
+                }
+                subvolume_snapshot(&golden, target_mount)
+            }
+            Mode::Dir => copy_tree(&golden, target_mount),
         }
-        subvolume_snapshot(&golden, target_mount)
     }
 
     fn clone_activate(&self, _repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
@@ -698,26 +726,35 @@ impl Backend for BtrfsBackend {
     }
 
     fn clone_mount(&self, repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
-        self.ensure_volume(repo)?;
-        if !target_mount.is_dir() {
-            return fail(format!("clone `{name}` storage is missing"));
+        if self.mode(repo) == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
         }
-        Ok(())
+        self.clone_activate(repo, name, target_mount)
     }
 
     fn clone_attached(&self, repo: &Repo, _name: &str, target_mount: &Path) -> bool {
-        self.volume_available(repo) && target_mount.is_dir()
+        match self.mode(repo) {
+            Mode::Btrfs => self.volume_available(repo) && target_mount.is_dir(),
+            Mode::Dir => target_mount.is_dir(),
+        }
     }
 
     fn clone_abort(&self, repo: &Repo, _name: &str, target_mount: &Path, _force: bool) -> Res<()> {
-        if self.volume_available(repo) && target_mount.exists() {
-            subvolume_delete(target_mount)?;
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if self.volume_available(repo) && target_mount.exists() {
+                    subvolume_delete(target_mount)?;
+                }
+                Ok(())
+            }
+            Mode::Dir => remove_dir_if_exists(target_mount),
         }
-        Ok(())
     }
 
     fn clone_relocate(&self, repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
-        self.ensure_volume(repo)?;
+        if self.mode(repo) == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
+        }
         fs::rename(from_mount, to_mount).map_err(|e| {
             format!(
                 "move {} to {}: {e}",
@@ -739,7 +776,9 @@ impl Backend for BtrfsBackend {
         hidden_mount: &Path,
         _force: bool,
     ) -> Res<()> {
-        self.ensure_volume(repo)?;
+        if self.mode(repo) == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
+        }
         if !hidden_mount.exists() {
             return fail(format!(
                 "trashed clone storage is missing: {}",
@@ -753,15 +792,20 @@ impl Backend for BtrfsBackend {
     }
 
     fn trash_delete(&self, repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
-        if !self.volume_available(repo) {
-            return fail(
-                "btrfs storage is not mounted; mount it, then run `supertree trash empty`",
-            );
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if !self.volume_available(repo) {
+                    return fail(
+                        "btrfs storage is not mounted; mount it, then run `supertree trash empty`",
+                    );
+                }
+                if hidden_mount.exists() {
+                    subvolume_delete(hidden_mount)?;
+                }
+                Ok(())
+            }
+            Mode::Dir => remove_dir_if_exists(hidden_mount),
         }
-        if hidden_mount.exists() {
-            subvolume_delete(hidden_mount)?;
-        }
-        Ok(())
     }
 
     fn clone_fork(
@@ -772,11 +816,17 @@ impl Backend for BtrfsBackend {
         _target_name: &str,
         target_mount: &Path,
     ) -> Res<()> {
-        self.ensure_volume(repo)?;
+        let mode = self.mode(repo);
+        if mode == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
+        }
         if !source_mount.is_dir() {
             return fail(format!("source clone `{source_name}` is not mounted"));
         }
-        subvolume_snapshot(source_mount, target_mount)
+        match mode {
+            Mode::Btrfs => subvolume_snapshot(source_mount, target_mount),
+            Mode::Dir => copy_tree(source_mount, target_mount),
+        }
     }
 
     fn pool_create(
@@ -786,40 +836,71 @@ impl Backend for BtrfsBackend {
         _slot: u32,
         slot_mount: &Path,
     ) -> Res<()> {
-        if !self.volume_available(repo) {
-            return fail("btrfs storage is not mounted");
+        let source = golden_subvolume(repo, golden.generation);
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if !self.volume_available(repo) {
+                    return fail("btrfs storage is not mounted");
+                }
+                if !source.is_dir() {
+                    return fail(format!("golden storage is missing: {}", source.display()));
+                }
+                subvolume_snapshot(&source, slot_mount)
+            }
+            Mode::Dir => copy_tree(&source, slot_mount),
         }
-        let golden_path = golden_subvolume(repo, golden.generation);
-        if !golden_path.is_dir() {
-            return fail(format!(
-                "golden storage is missing: {}",
-                golden_path.display()
-            ));
-        }
-        subvolume_snapshot(&golden_path, slot_mount)
     }
 
     fn pool_slot_live(&self, repo: &Repo, _slot: u32, slot_mount: &Path) -> bool {
-        self.volume_available(repo) && slot_mount.is_dir()
+        match self.mode(repo) {
+            Mode::Btrfs => self.volume_available(repo) && slot_mount.is_dir(),
+            Mode::Dir => slot_mount.is_dir(),
+        }
     }
 
     fn pool_claim(&self, repo: &Repo, slot: u32, _name: &str, target_mount: &Path) -> Res<bool> {
-        if !self.volume_available(repo) {
+        if self.mode(repo) == Mode::Btrfs && !self.volume_available(repo) {
             return Ok(false);
         }
         let source = pool_mount_path(repo, slot);
         if !source.is_dir() {
             return Ok(false);
         }
-        match fs::rename(&source, target_mount) {
-            Ok(()) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        Ok(fs::rename(&source, target_mount).is_ok())
     }
 
     fn pool_cleanup(&self, repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
-        if self.volume_available(repo) && slot_mount.exists() {
-            subvolume_delete(slot_mount)?;
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if self.volume_available(repo) && slot_mount.exists() {
+                    subvolume_delete(slot_mount)?;
+                }
+                Ok(())
+            }
+            Mode::Dir => remove_dir_if_exists(slot_mount),
+        }
+    }
+
+    fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
+        let mode = self.mode(repo);
+        if mode == Mode::Btrfs && !self.volume_available(repo) {
+            return Ok(());
+        }
+        let entries = match fs::read_dir(&repo.clone_root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return fail(format!("read {}: {e}", repo.clone_root.display())),
+        };
+        for path in entries
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(POOL_PREFIX))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+        {
+            match mode {
+                Mode::Btrfs => subvolume_delete(&path)?,
+                Mode::Dir => remove_dir_if_exists(&path)?,
+            }
         }
         Ok(())
     }
@@ -833,20 +914,29 @@ impl Backend for BtrfsBackend {
         repo: &Repo,
         name: &str,
         clone_mount: &Path,
-        _checkpoint_dir: &Path,
+        checkpoint_dir: &Path,
         id: &str,
     ) -> Res<()> {
-        self.ensure_volume(repo)?;
+        let mode = self.mode(repo);
+        if mode == Mode::Btrfs {
+            ensure_btrfs_volume(repo)?;
+        }
         if !clone_mount.is_dir() {
             return fail(format!("clone `{name}` storage is missing"));
         }
-        let parent = checkpoint_parent(repo, name);
-        fs::create_dir_all(&parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-        let dest = checkpoint_subvolume(repo, name, id);
-        if dest.exists() {
-            subvolume_delete(&dest)?;
+        match mode {
+            Mode::Btrfs => {
+                let parent = checkpoint_parent(repo, name);
+                fs::create_dir_all(&parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+                let dest = checkpoint_subvolume(repo, name, id);
+                if dest.exists() {
+                    subvolume_delete(&dest)?;
+                }
+                subvolume_snapshot(clone_mount, &dest)
+            }
+            Mode::Dir => copy_tree(clone_mount, &checkpoint_dir.join("tree")),
         }
-        subvolume_snapshot(clone_mount, &dest)
     }
 
     fn checkpoint_restore(
@@ -854,38 +944,68 @@ impl Backend for BtrfsBackend {
         repo: &Repo,
         name: &str,
         clone_mount: &Path,
-        _checkpoint_dir: &Path,
+        checkpoint_dir: &Path,
         id: &str,
         _force: bool,
     ) -> Res<()> {
-        self.ensure_volume(repo)?;
-        let checkpoint = checkpoint_subvolume(repo, name, id);
-        if !checkpoint.is_dir() {
-            return fail(format!(
-                "checkpoint storage is missing: {}",
-                checkpoint.display()
-            ));
-        }
-        if !clone_mount.is_dir() {
-            return fail(format!("clone `{name}` storage is missing"));
-        }
-        let aside = repo
-            .clone_root
-            .join(format!(".supertree-rewind-{}", now_id()));
-        fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
-        match subvolume_snapshot(&checkpoint, clone_mount) {
-            Ok(()) => {
-                if let Err(error) = subvolume_delete(&aside) {
-                    eprintln!(
-                        "supertree: warning: old clone state left at {}: {error}",
-                        aside.display()
-                    );
+        let mode = self.mode(repo);
+        match mode {
+            Mode::Btrfs => {
+                ensure_btrfs_volume(repo)?;
+                let checkpoint = checkpoint_subvolume(repo, name, id);
+                if !checkpoint.is_dir() {
+                    return fail(format!(
+                        "checkpoint storage is missing: {}",
+                        checkpoint.display()
+                    ));
                 }
-                Ok(())
+                if !clone_mount.is_dir() {
+                    return fail(format!("clone `{name}` storage is missing"));
+                }
+                let aside = repo
+                    .clone_root
+                    .join(format!(".supertree-rewind-{}", now_id()));
+                fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
+                match subvolume_snapshot(&checkpoint, clone_mount) {
+                    Ok(()) => {
+                        if let Err(error) = subvolume_delete(&aside) {
+                            eprintln!(
+                                "supertree: warning: old clone state left at {}: {error}",
+                                aside.display()
+                            );
+                        }
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = fs::rename(&aside, clone_mount);
+                        Err(error)
+                    }
+                }
             }
-            Err(error) => {
-                let _ = fs::rename(&aside, clone_mount);
-                Err(error)
+            Mode::Dir => {
+                let saved = checkpoint_dir.join("tree");
+                if !saved.is_dir() {
+                    return fail(format!("checkpoint tree is missing: {}", saved.display()));
+                }
+                if !clone_mount.is_dir() {
+                    return fail(format!(
+                        "clone storage is missing: {}",
+                        clone_mount.display()
+                    ));
+                }
+                let aside = repo.state_dir.join(format!(".rewind-{}", now_id()));
+                fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
+                match copy_tree(&saved, clone_mount) {
+                    Ok(()) => {
+                        let _ = remove_dir_if_exists(&aside);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = remove_dir_if_exists(clone_mount);
+                        let _ = fs::rename(&aside, clone_mount);
+                        Err(error)
+                    }
+                }
             }
         }
     }
@@ -894,33 +1014,38 @@ impl Backend for BtrfsBackend {
         &self,
         repo: &Repo,
         name: &str,
-        _checkpoint_dir: &Path,
+        checkpoint_dir: &Path,
         id: &str,
     ) -> Res<()> {
-        if !self.volume_available(repo) {
-            return Ok(());
+        match self.mode(repo) {
+            Mode::Btrfs => {
+                if !self.volume_available(repo) {
+                    return Ok(());
+                }
+                let parent = checkpoint_parent(repo, name);
+                let checkpoint = checkpoint_subvolume(repo, name, id);
+                if checkpoint.exists() {
+                    subvolume_delete(&checkpoint)?;
+                }
+                let _ = fs::remove_dir(&parent);
+                let _ = fs::remove_dir(repo.clone_root.join(".supertree-checkpoints"));
+                Ok(())
+            }
+            Mode::Dir => remove_dir_if_exists(&checkpoint_dir.join("tree")),
         }
-        let parent = checkpoint_parent(repo, name);
-        let checkpoint = checkpoint_subvolume(repo, name, id);
-        if checkpoint.exists() {
-            subvolume_delete(&checkpoint)?;
-        }
-        let _ = fs::remove_dir(&parent);
-        let _ = fs::remove_dir(repo.clone_root.join(".supertree-checkpoints"));
-        Ok(())
     }
 
     fn checkpoint_cleanup_clone(&self, repo: &Repo, name: &str) -> Res<()> {
-        if !self.volume_available(repo) {
+        if self.mode(repo) != Mode::Btrfs || !self.volume_available(repo) {
             return Ok(());
         }
         let parent = checkpoint_parent(repo, name);
         if let Ok(entries) = fs::read_dir(&parent) {
-            let mut paths = Vec::new();
-            for entry in entries.flatten() {
-                paths.push(entry.path());
-            }
-            for path in paths {
+            for path in entries
+                .flatten()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+            {
                 subvolume_delete(&path)?;
             }
         }
@@ -932,396 +1057,70 @@ impl Backend for BtrfsBackend {
     }
 
     fn checkpoint_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        if !self.volume_available(repo) {
+        if self.mode(repo) != Mode::Btrfs || !self.volume_available(repo) {
             return Ok(());
         }
         let root = repo.clone_root.join(".supertree-checkpoints");
         if let Ok(entries) = fs::read_dir(&root) {
-            let mut names = Vec::new();
-            for entry in entries.flatten() {
-                if entry.path().is_dir() {
-                    names.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            for name in names {
+            for name in entries
+                .flatten()
+                .filter(|entry| entry.path().is_dir())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+            {
                 self.checkpoint_cleanup_clone(repo, &name)?;
             }
         }
         let _ = fs::remove_dir(&root);
         cleanup_rewind_strays(repo)
     }
-
-    fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
-        if !self.volume_available(repo) {
-            return Ok(());
-        }
-        let entries = match fs::read_dir(&repo.clone_root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return fail(format!("read {}: {e}", repo.clone_root.display())),
-        };
-        let mut paths = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(POOL_PREFIX) {
-                paths.push(entry.path());
-            }
-        }
-        for path in paths {
-            subvolume_delete(&path)?;
-        }
-        Ok(())
-    }
 }
 
-impl Backend for DirBackend {
-    fn name(&self) -> &'static str {
-        "linux-dir"
-    }
-
-    fn prepare_volume(&self, repo: &Repo, _config: &Config) -> Res<()> {
-        repo.ensure_state()?;
-        fs::create_dir_all(&repo.clone_root)
-            .map_err(|e| format!("create clone root {}: {e}", repo.clone_root.display()))
-    }
-
-    fn ensure_volume(&self, repo: &Repo) -> Res<()> {
-        fs::create_dir_all(&repo.clone_root)
-            .map_err(|e| format!("create clone root {}: {e}", repo.clone_root.display()))
-    }
-
-    fn volume_available(&self, _repo: &Repo) -> bool {
-        true
-    }
-
-    fn teardown_volume(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
-
-    fn golden_begin(
-        &self,
-        repo: &Repo,
-        _config: &Config,
-        generation: u32,
-        fresh: bool,
-    ) -> Res<GoldenStart> {
-        assert!(generation >= 1);
-        let parent = golden_parent(repo);
-        fs::create_dir_all(&parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-        let path = golden_subvolume(repo, generation);
-        remove_dir_if_exists(&path)?;
-        let previous = generation > 1 && !fresh && golden_subvolume(repo, generation - 1).is_dir();
-        let derived = previous && generation > 1;
-        if derived {
-            copy_tree(&golden_subvolume(repo, generation - 1), &path)?;
-        } else {
-            fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
-        }
-        Ok(GoldenStart {
-            root: path,
-            derived,
-        })
-    }
-
-    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
-        Ok(())
-    }
-
-    fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
-        remove_dir_if_exists(&golden_subvolume(repo, generation))
-    }
-
-    fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()> {
-        remove_dir_if_exists(&golden_subvolume(repo, generation))
-    }
-
-    fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        remove_dir_if_exists(&golden_parent(repo))
-    }
-
-    fn clone_create_cold(
-        &self,
-        repo: &Repo,
-        golden_generation: u32,
-        _name: &str,
-        target_mount: &Path,
-    ) -> Res<()> {
-        copy_tree(&golden_subvolume(repo, golden_generation), target_mount)
-    }
-
-    fn clone_activate(&self, _repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
-        if !target_mount.is_dir() {
-            return fail(format!("clone `{name}` storage is missing"));
-        }
-        Ok(())
-    }
-
-    fn clone_mount(&self, _repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
-        if !target_mount.is_dir() {
-            return fail(format!("clone `{name}` storage is missing"));
-        }
-        Ok(())
-    }
-
-    fn clone_attached(&self, _repo: &Repo, _name: &str, target_mount: &Path) -> bool {
-        target_mount.is_dir()
-    }
-
-    fn clone_abort(&self, _repo: &Repo, _name: &str, target_mount: &Path, _force: bool) -> Res<()> {
-        remove_dir_if_exists(target_mount)
-    }
-
-    fn clone_relocate(&self, _repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
-        fs::rename(from_mount, to_mount).map_err(|e| {
-            format!(
-                "move {} to {}: {e}",
-                from_mount.display(),
-                to_mount.display()
-            )
-        })
-    }
-
-    fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
-        Ok(())
-    }
-
-    fn trash_restore(
-        &self,
-        _repo: &Repo,
-        _name: &str,
-        mount: &Path,
-        hidden_mount: &Path,
-        _force: bool,
-    ) -> Res<()> {
-        if !hidden_mount.exists() {
-            return fail(format!(
-                "trashed clone storage is missing: {}",
-                hidden_mount.display()
-            ));
-        }
-        if mount.exists() {
-            return fail(format!("{} already exists", mount.display()));
-        }
-        fs::rename(hidden_mount, mount).map_err(|e| format!("restore clone storage: {e}"))
-    }
-
-    fn trash_delete(&self, _repo: &Repo, hidden_mount: &Path, _force: bool) -> Res<()> {
-        remove_dir_if_exists(hidden_mount)
-    }
-
-    fn clone_fork(
-        &self,
-        _repo: &Repo,
-        source_name: &str,
-        source_mount: &Path,
-        _target_name: &str,
-        target_mount: &Path,
-    ) -> Res<()> {
-        if !source_mount.is_dir() {
-            return fail(format!("source clone `{source_name}` is not mounted"));
-        }
-        copy_tree(source_mount, target_mount)
-    }
-
-    fn pool_create(
-        &self,
-        repo: &Repo,
-        golden: &GoldenMeta,
-        _slot: u32,
-        slot_mount: &Path,
-    ) -> Res<()> {
-        copy_tree(&golden_subvolume(repo, golden.generation), slot_mount)
-    }
-
-    fn pool_slot_live(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> bool {
-        slot_mount.is_dir()
-    }
-
-    fn pool_claim(&self, repo: &Repo, slot: u32, _name: &str, target_mount: &Path) -> Res<bool> {
-        let source = pool_mount_path(repo, slot);
-        if !source.is_dir() {
-            return Ok(false);
-        }
-        match fs::rename(&source, target_mount) {
-            Ok(()) => Ok(true),
-            Err(_) => Ok(false),
-        }
-    }
-
-    fn pool_cleanup(&self, _repo: &Repo, _slot: u32, slot_mount: &Path) -> Res<()> {
-        remove_dir_if_exists(slot_mount)
-    }
-
-    fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
-        let entries = match fs::read_dir(&repo.clone_root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return fail(format!("read {}: {e}", repo.clone_root.display())),
-        };
-        let mut paths = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(POOL_PREFIX) {
-                paths.push(entry.path());
-            }
-        }
-        for path in paths {
-            remove_dir_if_exists(&path)?;
-        }
-        Ok(())
-    }
-
-    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
-        tree_bytes(mount)
-    }
-
-    fn checkpoint_create(
-        &self,
-        _repo: &Repo,
-        name: &str,
-        clone_mount: &Path,
-        checkpoint_dir: &Path,
-        _id: &str,
-    ) -> Res<()> {
-        if !clone_mount.is_dir() {
-            return fail(format!("clone `{name}` storage is missing"));
-        }
-        copy_tree(clone_mount, &checkpoint_dir.join("tree"))
-    }
-
-    fn checkpoint_restore(
-        &self,
-        repo: &Repo,
-        _name: &str,
-        clone_mount: &Path,
-        checkpoint_dir: &Path,
-        _id: &str,
-        _force: bool,
-    ) -> Res<()> {
-        let saved = checkpoint_dir.join("tree");
-        if !saved.is_dir() {
-            return fail(format!("checkpoint tree is missing: {}", saved.display()));
-        }
-        if !clone_mount.is_dir() {
-            return fail(format!(
-                "clone storage is missing: {}",
-                clone_mount.display()
-            ));
-        }
-        let aside = repo.state_dir.join(format!(".rewind-{}", now_id()));
-        fs::rename(clone_mount, &aside).map_err(|e| format!("move clone aside: {e}"))?;
-        match copy_tree(&saved, clone_mount) {
-            Ok(()) => {
-                let _ = remove_dir_if_exists(&aside);
-                Ok(())
-            }
-            Err(error) => {
-                let _ = remove_dir_if_exists(clone_mount);
-                let _ = fs::rename(&aside, clone_mount);
-                Err(error)
-            }
-        }
-    }
-
-    fn checkpoint_delete(
-        &self,
-        _repo: &Repo,
-        _name: &str,
-        checkpoint_dir: &Path,
-        _id: &str,
-    ) -> Res<()> {
-        remove_dir_if_exists(&checkpoint_dir.join("tree"))
-    }
-
-    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
-        Ok(())
-    }
-
-    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
+fn prepare_dir_volume(repo: &Repo) -> Res<()> {
+    repo.ensure_state()?;
+    fs::create_dir_all(&repo.clone_root)
+        .map_err(|e| format!("create clone root {}: {e}", repo.clone_root.display()))
 }
 
-macro_rules! linux_dispatch {
-    ($(fn $name:ident($repo:ident : &Repo $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
-        impl Backend for LinuxBackend {
-            fn name(&self) -> &'static str {
-                "linux"
-            }
-
-            fn prepare_volume(&self, repo: &Repo, config: &Config) -> Res<()> {
-                let forced = backend_override()?;
-                if forced == Some(Mode::Dir) {
-                    self.set_mode(repo, Mode::Dir)?;
-                    return self.dir.prepare_volume(repo, config);
-                }
-                match self.btrfs.prepare_volume(repo, config) {
-                    Ok(()) => self.set_mode(repo, Mode::Btrfs),
-                    Err(error) => {
-                        if forced == Some(Mode::Btrfs) {
-                            return Err(error);
-                        }
-                        let _ = self.btrfs.teardown_volume(repo);
-                        let _ = fs::remove_file(repo.state_dir.join(IMAGE_FILE));
-                        let _ = fs::remove_dir_all(repo.state_dir.join(SEED_DIR));
-                        let _ = fs::remove_dir(&repo.clone_root);
-                        eprintln!(
-                            "supertree: warning: btrfs backend unavailable ({error}); using directory copies"
-                        );
-                        self.set_mode(repo, Mode::Dir)?;
-                        self.dir.prepare_volume(repo, config)
-                    }
-                }
-            }
-
-            fn ensure_volume(&self, repo: &Repo) -> Res<()> {
-                match self.mode(repo) {
-                    Mode::Btrfs => self.btrfs.ensure_volume(repo),
-                    Mode::Dir => self.dir.ensure_volume(repo),
-                }
-            }
-
-            $(
-                fn $name(&self, $repo: &Repo $(, $arg: $ty)*) -> $ret {
-                    match self.mode($repo) {
-                        Mode::Btrfs => self.btrfs.$name($repo $(, $arg)*),
-                        Mode::Dir => self.dir.$name($repo $(, $arg)*),
-                    }
-                }
-            )*
-        }
-    };
+fn prepare_btrfs_volume(repo: &Repo, config: &Config) -> Res<()> {
+    repo.ensure_state()?;
+    if is_mountpoint(&repo.clone_root) {
+        return Ok(());
+    }
+    ensure_empty_mount_dir(&repo.clone_root)?;
+    let image = image_path(repo);
+    if !image.is_file() {
+        let size = parse_size(&config.image_size)?;
+        create_btrfs_image(repo, &image, size)?;
+    }
+    mount_image(&image, &repo.clone_root)
 }
 
-linux_dispatch! {
-    fn volume_available(repo: &Repo) -> bool;
-    fn teardown_volume(repo: &Repo) -> Res<()>;
-    fn golden_begin(repo: &Repo, config: &Config, generation: u32, fresh: bool) -> Res<GoldenStart>;
-    fn golden_seal(repo: &Repo, generation: u32) -> Res<()>;
-    fn golden_discard(repo: &Repo, generation: u32) -> Res<()>;
-    fn golden_destroy(repo: &Repo, generation: u32) -> Res<()>;
-    fn golden_cleanup_all(repo: &Repo) -> Res<()>;
-    fn clone_create_cold(repo: &Repo, golden_generation: u32, name: &str, target_mount: &Path) -> Res<()>;
-    fn clone_activate(repo: &Repo, name: &str, target_mount: &Path) -> Res<()>;
-    fn clone_mount(repo: &Repo, name: &str, target_mount: &Path) -> Res<()>;
-    fn clone_attached(repo: &Repo, name: &str, target_mount: &Path) -> bool;
-    fn clone_abort(repo: &Repo, name: &str, target_mount: &Path, force: bool) -> Res<()>;
-    fn clone_relocate(repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()>;
-    fn trash_settle(repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
-    fn trash_restore(repo: &Repo, name: &str, mount: &Path, hidden_mount: &Path, force: bool) -> Res<()>;
-    fn trash_delete(repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
-    fn clone_fork(repo: &Repo, source_name: &str, source_mount: &Path, target_name: &str, target_mount: &Path) -> Res<()>;
-    fn pool_create(repo: &Repo, golden: &GoldenMeta, slot: u32, slot_mount: &Path) -> Res<()>;
-    fn pool_slot_live(repo: &Repo, slot: u32, slot_mount: &Path) -> bool;
-    fn pool_claim(repo: &Repo, slot: u32, name: &str, target_mount: &Path) -> Res<bool>;
-    fn pool_cleanup(repo: &Repo, slot: u32, slot_mount: &Path) -> Res<()>;
-    fn cleanup_pool_strays(repo: &Repo) -> Res<()>;
-    fn clone_bytes(repo: &Repo, name: &str, mount: &Path) -> u64;
-    fn checkpoint_create(repo: &Repo, name: &str, clone_mount: &Path, checkpoint_dir: &Path, id: &str) -> Res<()>;
-    fn checkpoint_restore(repo: &Repo, name: &str, clone_mount: &Path, checkpoint_dir: &Path, id: &str, force: bool) -> Res<()>;
-    fn checkpoint_delete(repo: &Repo, name: &str, checkpoint_dir: &Path, id: &str) -> Res<()>;
-    fn checkpoint_cleanup_clone(repo: &Repo, name: &str) -> Res<()>;
-    fn checkpoint_cleanup_all(repo: &Repo) -> Res<()>;
+fn ensure_dir_volume(repo: &Repo) -> Res<()> {
+    fs::create_dir_all(&repo.clone_root)
+        .map_err(|e| format!("create clone root {}: {e}", repo.clone_root.display()))
+}
+
+fn ensure_btrfs_volume(repo: &Repo) -> Res<()> {
+    if is_mountpoint(&repo.clone_root) {
+        return Ok(());
+    }
+    let image = image_path(repo);
+    if !image.is_file() {
+        return fail(format!(
+            "btrfs storage is missing at {}; run `supertree init`",
+            image.display()
+        ));
+    }
+    mount_image(&image, &repo.clone_root)
+}
+
+fn teardown_btrfs_volume(repo: &Repo) -> Res<()> {
+    unmount_image(&repo.clone_root)?;
+    if is_mountpoint(&repo.clone_root) {
+        return fail(format!("still mounted at {}", repo.clone_root.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
