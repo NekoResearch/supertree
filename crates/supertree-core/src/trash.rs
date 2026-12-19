@@ -1,13 +1,17 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::backend::Backend;
-use crate::git;
-use crate::lock::FileLock;
-use crate::model::{CloneMeta, TrashEntry};
-use crate::repo::{Repo, validate_name};
-use crate::task::Tasks;
-use crate::util::{Res, fail, now_id, now_unix};
+use crate::{
+    backend::Backend,
+    git,
+    lock::FileLock,
+    model::{CloneMeta, TrashEntry},
+    repo::{Repo, validate_name},
+    task::Tasks,
+    util::{Res, fail, now_id, now_unix},
+};
 
 #[derive(Clone)]
 pub struct TrashItem {

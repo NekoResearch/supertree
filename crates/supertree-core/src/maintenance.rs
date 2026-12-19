@@ -1,11 +1,13 @@
-use crate::backend::Backend;
-use crate::gc::{self, GcReport};
-use crate::git;
-use crate::golden::{self, BuildOptions};
-use crate::lock::FileLock;
-use crate::model::{Config, GoldenMeta};
-use crate::repo::Repo;
-use crate::util::Res;
+use crate::{
+    backend::Backend,
+    gc::{self, GcReport},
+    git,
+    golden::{self, BuildOptions},
+    lock::FileLock,
+    model::{Config, GoldenMeta},
+    repo::Repo,
+    util::Res,
+};
 
 pub struct MaintainReport {
     pub gc: GcReport,

@@ -1,13 +1,17 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
 
-use crate::backend::Backend;
-use crate::git;
-use crate::model::CloneMeta;
-use crate::repo::{Repo, validate_name};
-use crate::util::{
-    Res, fail, kv_one, kv_read, kv_u64, kv_write, now_id, now_unix, validate_line, write_atomic,
+use crate::{
+    backend::Backend,
+    git,
+    model::CloneMeta,
+    repo::{Repo, validate_name},
+    util::{
+        Res, fail, kv_one, kv_read, kv_u64, kv_write, now_id, now_unix, validate_line, write_atomic,
+    },
 };
 
 pub const CHECKPOINTS_MAX: usize = 64;
@@ -49,9 +53,7 @@ impl CheckpointMeta {
     }
 }
 
-fn checkpoints_root(repo: &Repo, name: &str) -> PathBuf {
-    repo.clone_dir(name).join("checkpoints")
-}
+fn checkpoints_root(repo: &Repo, name: &str) -> PathBuf { repo.clone_dir(name).join("checkpoints") }
 
 fn checkpoint_dir(repo: &Repo, name: &str, id: &str) -> PathBuf {
     checkpoints_root(repo, name).join(id)

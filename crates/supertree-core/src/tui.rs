@@ -1,5 +1,7 @@
-use crate::clone::CloneInfo;
-use crate::util::{Res, fail};
+use crate::{
+    clone::CloneInfo,
+    util::{Res, fail},
+};
 
 pub const TUI_CLONES_MAX: usize = 256;
 pub const TUI_ROWS_MAX: usize = 12;
@@ -74,26 +76,18 @@ impl TuiState {
         Ok(Self { clones, selected: 0, confirm_remove: None, message, quit: false })
     }
 
-    pub fn clones(&self) -> &[TuiClone] {
-        &self.clones
-    }
+    pub fn clones(&self) -> &[TuiClone] { &self.clones }
 
     pub fn selected(&self) -> usize {
         assert!(self.selected <= self.clones.len());
         self.selected
     }
 
-    pub fn message(&self) -> &str {
-        &self.message
-    }
+    pub fn message(&self) -> &str { &self.message }
 
-    pub fn quit(&self) -> bool {
-        self.quit
-    }
+    pub fn quit(&self) -> bool { self.quit }
 
-    pub fn set_message(&mut self, message: impl Into<String>) {
-        self.message = message.into();
-    }
+    pub fn set_message(&mut self, message: impl Into<String>) { self.message = message.into(); }
 
     pub fn replace_clones(&mut self, clones: Vec<TuiClone>) -> Res<()> {
         if clones.len() > TUI_CLONES_MAX {

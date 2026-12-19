@@ -3,21 +3,19 @@ mod platform;
 mod service;
 mod tui;
 
-use std::fs;
-use std::path::Path;
+use std::{fs, path::Path};
 
-use supertree_core::checkpoints;
-use supertree_core::clone;
-use supertree_core::gc;
-use supertree_core::golden;
-use supertree_core::golden::BuildOptions;
-use supertree_core::maintenance;
-use supertree_core::model::WarmStep;
-use supertree_core::pool;
-use supertree_core::repo::Repo;
-use supertree_core::task::Tasks;
-use supertree_core::trash;
-use supertree_core::util::{Res, fail};
+use supertree_core::{
+    checkpoints, clone, gc, golden,
+    golden::BuildOptions,
+    maintenance,
+    model::WarmStep,
+    pool,
+    repo::Repo,
+    task::Tasks,
+    trash,
+    util::{Res, fail},
+};
 
 struct ProcessTasks;
 

@@ -1,18 +1,20 @@
-use std::env;
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio};
-
-use crate::backend::Backend;
-use crate::git;
-use crate::local;
-use crate::model::{
-    Config, GoldenMeta, TRASH_KEEP_DAYS_DEFAULT, WarmStep, validate_copy_paths,
-    validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Stdio},
 };
-use crate::pool;
-use crate::repo::Repo;
-use crate::util::{Res, fail, now_unix, short, validate_line};
+
+use crate::{
+    backend::Backend,
+    git, local,
+    model::{
+        Config, GoldenMeta, TRASH_KEEP_DAYS_DEFAULT, WarmStep, validate_copy_paths,
+        validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
+    },
+    pool,
+    repo::Repo,
+    util::{Res, fail, now_unix, short, validate_line},
+};
 
 #[derive(Default)]
 pub struct BuildOptions {

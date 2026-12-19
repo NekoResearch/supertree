@@ -1,7 +1,4 @@
-use crate::backend::Backend;
-use crate::model::Config;
-use crate::repo::Repo;
-use crate::util::Res;
+use crate::{backend::Backend, model::Config, repo::Repo, util::Res};
 
 #[derive(Default)]
 pub struct GcReport {

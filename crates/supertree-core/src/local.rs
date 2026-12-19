@@ -1,13 +1,16 @@
-use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, FileType};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    ffi::{OsStr, OsString},
+    fs::{self, FileType},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+};
 
-use crate::model::{COPY_PATH_DEPTH_MAX, WarmStep};
-use crate::repo::Repo;
-use crate::util::{Res, ensure_parent, fail};
+use crate::{
+    model::{COPY_PATH_DEPTH_MAX, WarmStep},
+    repo::Repo,
+    util::{Res, ensure_parent, fail},
+};
 
 pub const COPY_ENTRIES_MAX: u32 = 4096;
 pub const COPY_MATCHES_MAX: usize = 1024;

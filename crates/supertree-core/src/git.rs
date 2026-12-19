@@ -1,8 +1,10 @@
-use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::util::{CommandResult, Res, command_timeout, fail, run_command, write_atomic};
 

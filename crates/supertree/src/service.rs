@@ -1,11 +1,15 @@
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-use supertree_core::repo::Repo;
-use supertree_core::service::{self, ServiceSpec, validate_interval};
-use supertree_core::util::{Res, command_timeout, fail, run_command, write_atomic};
+use supertree_core::{
+    repo::Repo,
+    service::{self, ServiceSpec, validate_interval},
+    util::{Res, command_timeout, fail, run_command, write_atomic},
+};
 
 fn spec(repo: &Repo, interval: u32, refresh: bool, executable: &Path) -> Res<ServiceSpec> {
     validate_interval(interval)?;

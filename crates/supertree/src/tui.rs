@@ -1,15 +1,17 @@
-use std::io::{self, IsTerminal, Read, Write};
-use std::process::{Command, Stdio};
-
-use supertree_core::backend::Backend;
-use supertree_core::clone;
-use supertree_core::repo::Repo;
-use supertree_core::task::Tasks;
-use supertree_core::trash;
-use supertree_core::tui::{
-    TUI_INPUT_MAX_BYTES, TUI_STEPS_MAX, TuiAction, TuiClone, TuiState, decode_input,
+use std::{
+    io::{self, IsTerminal, Read, Write},
+    process::{Command, Stdio},
 };
-use supertree_core::util::{Res, fail};
+
+use supertree_core::{
+    backend::Backend,
+    clone,
+    repo::Repo,
+    task::Tasks,
+    trash,
+    tui::{TUI_INPUT_MAX_BYTES, TUI_STEPS_MAX, TuiAction, TuiClone, TuiState, decode_input},
+    util::{Res, fail},
+};
 
 fn load_clones(repo: &Repo, backend: &dyn Backend) -> Res<Vec<TuiClone>> {
     let infos = clone::list(repo, backend)?;

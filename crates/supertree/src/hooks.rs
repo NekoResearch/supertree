@@ -1,11 +1,15 @@
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
-use supertree_core::clone;
-use supertree_core::hooks::{self, HookClone};
-use supertree_core::repo::Repo;
-use supertree_core::util::{Res, fail, write_atomic};
+use supertree_core::{
+    clone,
+    hooks::{self, HookClone},
+    repo::Repo,
+    util::{Res, fail, write_atomic},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {

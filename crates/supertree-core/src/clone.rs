@@ -1,15 +1,18 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::backend::Backend;
-use crate::git;
-use crate::local;
-use crate::lock::FileLock;
-use crate::model::{CloneMeta, Config, CreatingMeta, GoldenMeta};
-use crate::pool;
-use crate::repo::{Repo, sanitize_name, validate_name};
-use crate::task::Tasks;
-use crate::util::{Res, fail, now_unix};
+use crate::{
+    backend::Backend,
+    git, local,
+    lock::FileLock,
+    model::{CloneMeta, Config, CreatingMeta, GoldenMeta},
+    pool,
+    repo::{Repo, sanitize_name, validate_name},
+    task::Tasks,
+    util::{Res, fail, now_unix},
+};
 
 pub struct CloneInfo {
     pub meta: CloneMeta,

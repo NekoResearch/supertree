@@ -1,11 +1,15 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use crate::backend::Backend;
-use crate::lock::FileLock;
-use crate::model::{Config, GoldenMeta, PoolMeta};
-use crate::repo::Repo;
-use crate::util::{Res, fail};
+use crate::{
+    backend::Backend,
+    lock::FileLock,
+    model::{Config, GoldenMeta, PoolMeta},
+    repo::Repo,
+    util::{Res, fail},
+};
 
 struct Slot {
     dir: PathBuf,

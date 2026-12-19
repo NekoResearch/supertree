@@ -1,32 +1,32 @@
-use std::cell::Cell;
-use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use supertree_core::backend::{Backend, GoldenStart};
-use supertree_core::checkpoints;
-use supertree_core::clone;
-use supertree_core::gc;
-use supertree_core::git;
-use supertree_core::golden;
-use supertree_core::golden::BuildOptions;
-use supertree_core::hooks::{self, HookClone};
-use supertree_core::local;
-use supertree_core::lock::FileLock;
-use supertree_core::macos_image::{self, MacosImageFormat};
-use supertree_core::maintenance;
-use supertree_core::model::{
-    CloneMeta, Config, CreatingMeta, GoldenMeta, PoolMeta, TrashEntry, WarmStep,
-    validate_copy_paths, validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
+use std::{
+    cell::Cell,
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::Command,
 };
-use supertree_core::pool;
-use supertree_core::repo::{Repo, sanitize_name, validate_name};
-use supertree_core::service::{self, ServiceSpec};
-use supertree_core::task::Tasks;
-use supertree_core::trash;
-use supertree_core::tui::{self, TuiClone, TuiKey, TuiState};
-use supertree_core::util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write};
+
+use supertree_core::{
+    backend::{Backend, GoldenStart},
+    checkpoints, clone, gc, git, golden,
+    golden::BuildOptions,
+    hooks::{self, HookClone},
+    local,
+    lock::FileLock,
+    macos_image::{self, MacosImageFormat},
+    maintenance,
+    model::{
+        CloneMeta, Config, CreatingMeta, GoldenMeta, PoolMeta, TrashEntry, WarmStep,
+        validate_copy_paths, validate_pool_depth, validate_trash_keep_days, validate_warm_steps,
+    },
+    pool,
+    repo::{Repo, sanitize_name, validate_name},
+    service::{self, ServiceSpec},
+    task::Tasks,
+    trash,
+    tui::{self, TuiClone, TuiKey, TuiState},
+    util::{Res, fail, kv_one, kv_read, kv_u32, kv_u64, kv_write},
+};
 
 const WARM: &str = "mkdir -p node_modules && echo installed > node_modules/x.js";
 
@@ -79,9 +79,7 @@ impl TempRoot {
 }
 
 impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.path); }
 }
 
 fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -211,9 +209,7 @@ fn remove_dir_if_exists(path: &Path) -> Res<()> {
 }
 
 impl Backend for SimBackend {
-    fn name(&self) -> &'static str {
-        "sim"
-    }
+    fn name(&self) -> &'static str { "sim" }
 
     fn prepare_volume(&self, repo: &Repo, _config: &Config) -> Res<()> {
         fs::create_dir_all(&repo.clone_root)
@@ -229,9 +225,7 @@ impl Backend for SimBackend {
         Ok(())
     }
 
-    fn volume_available(&self, _repo: &Repo) -> bool {
-        self.volume_mounted.get()
-    }
+    fn volume_available(&self, _repo: &Repo) -> bool { self.volume_mounted.get() }
 
     fn teardown_volume(&self, _repo: &Repo) -> Res<()> {
         self.volume_mounted.set(false);
@@ -262,9 +256,7 @@ impl Backend for SimBackend {
         Ok(GoldenStart { root: path, derived })
     }
 
-    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
-        Ok(())
-    }
+    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> { Ok(()) }
 
     fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
         remove_dir_if_exists(&Self::golden_dir(repo, generation))
@@ -389,9 +381,7 @@ impl Backend for SimBackend {
         remove_dir_if_exists(slot_mount)
     }
 
-    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
-        tree_bytes(mount)
-    }
+    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 { tree_bytes(mount) }
 
     fn checkpoint_create(
         &self,
@@ -451,13 +441,9 @@ impl Backend for SimBackend {
         remove_dir_if_exists(&checkpoint_dir.join("tree"))
     }
 
-    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
-        Ok(())
-    }
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> { Ok(()) }
 
-    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> { Ok(()) }
 
     fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
         let entries = match fs::read_dir(&repo.clone_root) {
@@ -479,9 +465,7 @@ impl Backend for SimBackend {
 struct SimTasks;
 
 impl Tasks for SimTasks {
-    fn refill(&self, repo: &Repo) {
-        pool::refill_try(repo, &SimBackend::new()).unwrap();
-    }
+    fn refill(&self, repo: &Repo) { pool::refill_try(repo, &SimBackend::new()).unwrap(); }
 
     fn reap(&self, repo: &Repo, trash_entry: &Path) {
         trash::settle_entry(repo, &SimBackend::new(), trash_entry).unwrap();
@@ -1718,8 +1702,10 @@ fn fork_preserves_commits_and_uncommitted_changes() {
 
 #[test]
 fn command_runner_enforces_timeout_and_captures_output() {
-    use std::process::Command;
-    use std::time::{Duration, Instant};
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
     let ok = {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf out; printf err >&2"]);

@@ -1,7 +1,9 @@
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::fd::AsRawFd,
+    path::Path,
+};
 
 use crate::util::{Res, ensure_parent, fail};
 
@@ -18,9 +20,7 @@ pub struct FileLock {
 }
 
 impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = unsafe { flock(self._file.as_raw_fd(), LOCK_UN) };
-    }
+    fn drop(&mut self) { let _ = unsafe { flock(self._file.as_raw_fd(), LOCK_UN) }; }
 }
 
 impl FileLock {

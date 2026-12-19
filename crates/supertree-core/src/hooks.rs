@@ -49,9 +49,7 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
     out
 }
 
-fn line(text: String) -> String {
-    truncate_chars(&text, HOOK_LINE_MAX_CHARS)
-}
+fn line(text: String) -> String { truncate_chars(&text, HOOK_LINE_MAX_CHARS) }
 
 pub fn render_context(
     repo_name: &str,

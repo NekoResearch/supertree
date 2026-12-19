@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, GoldenMeta};
-use crate::repo::Repo;
-use crate::util::Res;
+use crate::{
+    model::{Config, GoldenMeta},
+    repo::Repo,
+    util::Res,
+};
 
 pub struct GoldenStart {
     pub root: PathBuf,

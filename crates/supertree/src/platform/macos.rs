@@ -1,19 +1,24 @@
-use std::ffi::{CString, OsString, c_char};
-use std::fs;
-use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use supertree_core::backend::{Backend, GoldenStart};
-use supertree_core::macos_image::{
-    MACOS_IMAGE_ENV, MacosImageFormat, help_mentions_asif, parse_image_request, select_image_format,
+use std::{
+    ffi::{CString, OsString, c_char},
+    fs, io,
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
+    process::Command,
 };
-use supertree_core::model::{Config, GoldenMeta};
-use supertree_core::repo::Repo;
-use supertree_core::util::{Res, command_timeout, fail, now_id, run_command};
+
+use supertree_core::{
+    backend::{Backend, GoldenStart},
+    macos_image::{
+        MACOS_IMAGE_ENV, MacosImageFormat, help_mentions_asif, parse_image_request,
+        select_image_format,
+    },
+    model::{Config, GoldenMeta},
+    repo::Repo,
+    util::{Res, command_timeout, fail, now_id, run_command},
+};
 
 const POOL_PREFIX: &str = ".supertree-pool-";
 
@@ -26,9 +31,7 @@ unsafe extern "C" {
 
 const F_FULLFSYNC: i32 = 51;
 
-fn os(text: &str) -> OsString {
-    OsString::from(text)
-}
+fn os(text: &str) -> OsString { OsString::from(text) }
 
 fn run(program: &str, args: &[OsString], what: &str) -> Res<String> {
     assert!(!program.is_empty());
@@ -44,9 +47,7 @@ fn run(program: &str, args: &[OsString], what: &str) -> Res<String> {
     fail(format!("{what}: {detail} (exit {})", output.status.code().unwrap_or(-1)))
 }
 
-fn golden_mount(repo: &Repo) -> PathBuf {
-    repo.state_dir.join("golden").join("mnt")
-}
+fn golden_mount(repo: &Repo) -> PathBuf { repo.state_dir.join("golden").join("mnt") }
 
 fn existing_image_in(dir: &Path) -> Option<PathBuf> {
     assert!(dir.is_absolute());
@@ -90,13 +91,9 @@ fn golden_image(repo: &Repo, generation: u32) -> PathBuf {
     image_path(&repo.golden_gen_dir(generation))
 }
 
-fn clone_image(repo: &Repo, name: &str) -> PathBuf {
-    image_path(&repo.clone_dir(name))
-}
+fn clone_image(repo: &Repo, name: &str) -> PathBuf { image_path(&repo.clone_dir(name)) }
 
-fn pool_image(repo: &Repo, slot: u32) -> PathBuf {
-    image_path(&repo.pool_slot_dir(slot))
-}
+fn pool_image(repo: &Repo, slot: u32) -> PathBuf { image_path(&repo.pool_slot_dir(slot)) }
 
 fn probe_asif_support() -> bool {
     let mut command = Command::new("diskutil");
@@ -341,25 +338,15 @@ fn detach_and_clear(mount: &Path, force: bool) -> Res<()> {
 }
 
 impl Backend for MacBackend {
-    fn name(&self) -> &'static str {
-        "macos-apfs"
-    }
+    fn name(&self) -> &'static str { "macos-apfs" }
 
-    fn prepare_volume(&self, _repo: &Repo, _config: &Config) -> Res<()> {
-        Ok(())
-    }
+    fn prepare_volume(&self, _repo: &Repo, _config: &Config) -> Res<()> { Ok(()) }
 
-    fn ensure_volume(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
+    fn ensure_volume(&self, _repo: &Repo) -> Res<()> { Ok(()) }
 
-    fn volume_available(&self, _repo: &Repo) -> bool {
-        true
-    }
+    fn volume_available(&self, _repo: &Repo) -> bool { true }
 
-    fn teardown_volume(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
+    fn teardown_volume(&self, _repo: &Repo) -> Res<()> { Ok(()) }
 
     fn golden_begin(
         &self,
@@ -419,9 +406,7 @@ impl Backend for MacBackend {
         Ok(())
     }
 
-    fn golden_destroy(&self, _repo: &Repo, _generation: u32) -> Res<()> {
-        Ok(())
-    }
+    fn golden_destroy(&self, _repo: &Repo, _generation: u32) -> Res<()> { Ok(()) }
 
     fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
         let mount = golden_mount(repo);
@@ -622,13 +607,9 @@ impl Backend for MacBackend {
         Ok(())
     }
 
-    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> {
-        Ok(())
-    }
+    fn checkpoint_cleanup_clone(&self, _repo: &Repo, _name: &str) -> Res<()> { Ok(()) }
 
-    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> {
-        Ok(())
-    }
+    fn checkpoint_cleanup_all(&self, _repo: &Repo) -> Res<()> { Ok(()) }
 
     fn clone_bytes(&self, repo: &Repo, name: &str, _mount: &Path) -> u64 {
         fs::metadata(clone_image(repo, name))

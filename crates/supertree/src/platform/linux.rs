@@ -1,15 +1,21 @@
-use std::cell::Cell;
-use std::ffi::OsString;
-use std::fs::{self, FileTimes, OpenOptions};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::{
+    cell::Cell,
+    ffi::OsString,
+    fs::{self, FileTimes, OpenOptions},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, symlink},
+    },
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-use supertree_core::backend::{Backend, GoldenStart};
-use supertree_core::model::{Config, GoldenMeta};
-use supertree_core::repo::Repo;
-use supertree_core::util::{Res, command_timeout, fail, now_id, run_command};
+use supertree_core::{
+    backend::{Backend, GoldenStart},
+    model::{Config, GoldenMeta},
+    repo::Repo,
+    util::{Res, command_timeout, fail, now_id, run_command},
+};
 
 const IMAGE_FILE: &str = "pool.btrfs";
 const GOLDEN_DIR: &str = ".supertree-golden";
@@ -32,9 +38,7 @@ pub struct LinuxBackend {
 }
 
 impl LinuxBackend {
-    pub fn new() -> Self {
-        Self { cached: Cell::new(None) }
-    }
+    pub fn new() -> Self { Self { cached: Cell::new(None) } }
 
     fn mode(&self, repo: &Repo) -> Mode {
         if let Some(mode) = self.cached.get() {
@@ -61,9 +65,7 @@ impl LinuxBackend {
     }
 }
 
-fn backend_file(repo: &Repo) -> PathBuf {
-    repo.state_dir.join("backend")
-}
+fn backend_file(repo: &Repo) -> PathBuf { repo.state_dir.join("backend") }
 
 fn backend_override() -> Res<Option<Mode>> {
     let Ok(value) = std::env::var("SUPERTREE_BACKEND") else {
@@ -215,13 +217,9 @@ fn run(command: Command, what: &str) -> Res<String> {
     fail(format!("{what}: {detail} (exit {})", output.status.code().unwrap_or(-1)))
 }
 
-fn image_path(repo: &Repo) -> PathBuf {
-    repo.state_dir.join(IMAGE_FILE)
-}
+fn image_path(repo: &Repo) -> PathBuf { repo.state_dir.join(IMAGE_FILE) }
 
-fn golden_parent(repo: &Repo) -> PathBuf {
-    repo.clone_root.join(GOLDEN_DIR)
-}
+fn golden_parent(repo: &Repo) -> PathBuf { repo.clone_root.join(GOLDEN_DIR) }
 
 fn golden_subvolume(repo: &Repo, generation: u32) -> PathBuf {
     assert!(generation >= 1);
@@ -401,9 +399,7 @@ fn unmount_image(mount: &Path) -> Res<()> {
     fail(format!("{direct_error}; run `sudo umount {}`, then retry", mount.display()))
 }
 
-fn btrfs_tool() -> Res<PathBuf> {
-    find_tool("btrfs")
-}
+fn btrfs_tool() -> Res<PathBuf> { find_tool("btrfs") }
 
 fn subvolume_create(path: &Path) -> Res<()> {
     assert!(path.is_absolute());
@@ -508,9 +504,7 @@ fn tree_bytes(root: &Path) -> u64 {
 }
 
 impl Backend for LinuxBackend {
-    fn name(&self) -> &'static str {
-        "linux"
-    }
+    fn name(&self) -> &'static str { "linux" }
 
     fn prepare_volume(&self, repo: &Repo, config: &Config) -> Res<()> {
         let forced = backend_override()?;
@@ -604,9 +598,7 @@ impl Backend for LinuxBackend {
         Ok(GoldenStart { root: path, derived })
     }
 
-    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> {
-        Ok(())
-    }
+    fn golden_seal(&self, _repo: &Repo, _generation: u32) -> Res<()> { Ok(()) }
 
     fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
         let path = golden_subvolume(repo, generation);
@@ -711,9 +703,7 @@ impl Backend for LinuxBackend {
             .map_err(|e| format!("move {} to {}: {e}", from_mount.display(), to_mount.display()))
     }
 
-    fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> {
-        Ok(())
-    }
+    fn trash_settle(&self, _repo: &Repo, _hidden_mount: &Path, _force: bool) -> Res<()> { Ok(()) }
 
     fn trash_restore(
         &self,
@@ -849,9 +839,7 @@ impl Backend for LinuxBackend {
         Ok(())
     }
 
-    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 {
-        tree_bytes(mount)
-    }
+    fn clone_bytes(&self, _repo: &Repo, _name: &str, mount: &Path) -> u64 { tree_bytes(mount) }
 
     fn checkpoint_create(
         &self,

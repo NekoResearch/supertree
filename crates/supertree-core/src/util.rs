@@ -1,33 +1,81 @@
-use std::fs;
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    fs,
+    io::{Read, copy, sink},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub type Res<T> = Result<T, String>;
 
-pub fn fail<T>(message: impl Into<String>) -> Res<T> {
-    Err(message.into())
+pub fn fail<T>(message: impl Into<String>) -> Res<T> { Err(message.into()) }
+
+pub fn ensure_dir(path: &Path, what: &str) -> Res<()> {
+    assert!(path.is_absolute());
+    if path.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(path).map_err(|e| format!("{what} {}: {e}", path.display()))
 }
 
 pub fn ensure_parent(path: &Path) -> Res<()> {
     assert!(path.is_absolute());
     let parent = path.parent().ok_or_else(|| format!("path has no parent: {}", path.display()))?;
-    if parent.is_dir() {
-        return Ok(());
+    ensure_dir(parent, "create")
+}
+
+pub fn remove_file_if(path: &Path) -> Res<()> {
+    assert!(path.is_absolute());
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => fail(format!("remove {}: {e}", path.display())),
     }
-    fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))
+}
+
+pub fn remove_dir_if(path: &Path) -> Res<()> {
+    assert!(path.is_absolute());
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => fail(format!("remove {}: {e}", path.display())),
+    }
+}
+
+pub fn remove_tree_if(path: &Path) -> Res<()> {
+    assert!(path.is_absolute());
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => fail(format!("remove {}: {e}", path.display())),
+    }
+}
+
+pub fn read_paths(dir: &Path) -> Res<Vec<PathBuf>> {
+    assert!(dir.is_absolute());
+    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    Ok(entries.flatten().map(|entry| entry.path()).collect())
+}
+
+pub fn read_paths_opt(dir: &Path) -> Res<Vec<PathBuf>> {
+    assert!(dir.is_absolute());
+    match fs::read_dir(dir) {
+        Ok(entries) => Ok(entries.flatten().map(|entry| entry.path()).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => fail(format!("read {}: {e}", dir.display())),
+    }
+}
+
+pub fn path_str<'a>(path: &'a Path, label: &str) -> Res<&'a str> {
+    path.to_str().ok_or_else(|| format!("{label} is not valid UTF-8"))
 }
 
 pub fn now_nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
 }
 
-pub fn now_unix() -> u64 {
-    (now_nanos() / 1_000_000_000) as u64
-}
+pub fn now_unix() -> u64 { (now_nanos() / 1_000_000_000) as u64 }
 
-pub fn now_id() -> String {
-    format!("{}-{}", std::process::id(), now_nanos())
-}
+pub fn now_id() -> String { format!("{}-{}", std::process::id(), now_nanos()) }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> Res<()> {
     assert!(path.is_absolute());
@@ -50,18 +98,10 @@ pub const FIELD_LEN_MAX: usize = 4096;
 
 pub fn validate_line(value: &str, label: &str) -> Res<()> {
     assert!(!label.is_empty());
-    if value.is_empty() {
-        return fail(format!("{label} must not be empty"));
-    }
-    if value.len() > FIELD_LEN_MAX {
-        return fail(format!("{label} must be at most {FIELD_LEN_MAX} bytes"));
-    }
-    if value.contains('\n') || value.contains('\r') {
-        return fail(format!("{label} must not contain a newline"));
-    }
-    if value.contains('\0') {
-        return fail(format!("{label} must not contain a NUL byte"));
-    }
+    crate::ensure!(!value.is_empty(), "{label} must not be empty");
+    crate::ensure!(value.len() <= FIELD_LEN_MAX, "{label} must be at most {FIELD_LEN_MAX} bytes");
+    crate::ensure!(!value.contains(['\n', '\r']), "{label} must not contain a newline");
+    crate::ensure!(!value.contains('\0'), "{label} must not contain a NUL byte");
     Ok(())
 }
 
@@ -72,10 +112,7 @@ pub fn kv_write(path: &Path, pairs: &[(&str, String)]) -> Res<()> {
     for (key, value) in pairs {
         validate_line(key, "key")?;
         validate_line(value, key)?;
-        out.push_str(key);
-        out.push('=');
-        out.push_str(value);
-        out.push('\n');
+        out.push_str(&format!("{key}={value}\n"));
     }
     write_atomic(path, out.as_bytes())
 }
@@ -84,10 +121,7 @@ pub fn kv_read(path: &Path) -> Res<Vec<(String, String)>> {
     assert!(path.is_absolute());
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut pairs = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
+    for line in text.lines().filter(|line| !line.is_empty()) {
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| format!("bad line in {}: {line}", path.display()))?;
@@ -98,19 +132,10 @@ pub fn kv_read(path: &Path) -> Res<Vec<(String, String)>> {
 
 pub fn kv_one(pairs: &[(String, String)], key: &str) -> Res<String> {
     assert!(!key.is_empty());
-    let mut found: Option<&str> = None;
-    for (k, v) in pairs {
-        if k == key {
-            if found.is_some() {
-                return fail(format!("duplicate key `{key}`"));
-            }
-            found = Some(v.as_str());
-        }
-    }
-    match found {
-        Some(value) => Ok(value.to_string()),
-        None => fail(format!("missing key `{key}`")),
-    }
+    let mut found = pairs.iter().filter(|(candidate, _)| candidate == key);
+    let Some((_, value)) = found.next() else { return fail(format!("missing key `{key}`")) };
+    crate::ensure!(found.next().is_none(), "duplicate key `{key}`");
+    Ok(value.clone())
 }
 
 pub fn kv_optional_u32(pairs: &[(String, String)], key: &str, default: u32) -> Res<u32> {
@@ -121,36 +146,28 @@ pub fn kv_optional_u32(pairs: &[(String, String)], key: &str, default: u32) -> R
     raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))
 }
 
-pub fn kv_u64(pairs: &[(String, String)], key: &str) -> Res<u64> {
+fn kv_parse<T: std::str::FromStr>(pairs: &[(String, String)], key: &str) -> Res<T> {
     assert!(!key.is_empty());
     let raw = kv_one(pairs, key)?;
-    let value: u64 = raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))?;
-    Ok(value)
+    raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))
 }
 
-pub fn kv_u32(pairs: &[(String, String)], key: &str) -> Res<u32> {
-    assert!(!key.is_empty());
-    let raw = kv_one(pairs, key)?;
-    let value: u32 = raw.parse().map_err(|_| format!("`{key}` is not a number: {raw}"))?;
-    Ok(value)
-}
+pub fn kv_u64(pairs: &[(String, String)], key: &str) -> Res<u64> { kv_parse(pairs, key) }
+
+pub fn kv_u32(pairs: &[(String, String)], key: &str) -> Res<u32> { kv_parse(pairs, key) }
 
 pub fn fingerprint_step(command: &str, watch: &[String]) -> String {
     assert!(!command.is_empty());
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in command.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash ^= 0xff;
-    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    for path in watch {
-        for byte in path.bytes() {
+    let mut feed = |bytes: &mut dyn Iterator<Item = u8>| {
+        for byte in bytes {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        hash ^= 0xfe;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    feed(&mut command.bytes().chain(std::iter::once(0xff)));
+    for path in watch {
+        feed(&mut path.bytes().chain(std::iter::once(0xfe)));
     }
     format!("{hash:016x}")
 }
@@ -174,7 +191,7 @@ pub fn command_timeout() -> std::time::Duration {
     let seconds = std::env::var("SUPERTREE_COMMAND_TIMEOUT_SECS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| *seconds >= 1 && *seconds <= COMMAND_TIMEOUT_SECS_MAX)
+        .filter(|seconds| (1..=COMMAND_TIMEOUT_SECS_MAX).contains(seconds))
         .unwrap_or(COMMAND_TIMEOUT_SECS_DEFAULT);
     assert!((1..=COMMAND_TIMEOUT_SECS_MAX).contains(&seconds));
     std::time::Duration::from_secs(seconds)
@@ -191,8 +208,7 @@ pub fn run_command(
     what: &str,
     timeout: std::time::Duration,
 ) -> Res<CommandResult> {
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
+    use std::{os::unix::process::CommandExt, process::Stdio};
     assert!(!what.is_empty());
     assert!(!timeout.is_zero());
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
@@ -203,14 +219,8 @@ pub fn run_command(
     let (status_tx, status_rx) = std::sync::mpsc::sync_channel(1);
     let mut timed_out = false;
     let (status, stdout, stderr) = std::thread::scope(|scope| {
-        let out_handle = scope.spawn(move || match stdout_pipe {
-            Some(pipe) => read_capped(pipe),
-            None => Vec::new(),
-        });
-        let err_handle = scope.spawn(move || match stderr_pipe {
-            Some(pipe) => read_capped(pipe),
-            None => Vec::new(),
-        });
+        let out_handle = scope.spawn(move || stdout_pipe.map_or_else(Vec::new, read_capped));
+        let err_handle = scope.spawn(move || stderr_pipe.map_or_else(Vec::new, read_capped));
         let wait_handle = scope.spawn(move || {
             let status = child.wait().ok();
             let _ = status_tx.send(status);
@@ -230,31 +240,14 @@ pub fn run_command(
         let _ = wait_handle.join();
         (status, out_handle.join().unwrap_or_default(), err_handle.join().unwrap_or_default())
     });
-    let Some(status) = status else {
-        return fail(format!("{what}: lost child process status"));
-    };
-    if timed_out {
-        return fail(format!("{what}: timed out after {}s", timeout.as_secs()));
-    }
+    let Some(status) = status else { return fail(format!("{what}: lost child process status")) };
+    crate::ensure!(!timed_out, "{what}: timed out after {}s", timeout.as_secs());
     Ok(CommandResult { status, stdout, stderr })
 }
 
-fn read_capped(mut pipe: impl std::io::Read) -> Vec<u8> {
+fn read_capped(mut pipe: impl Read) -> Vec<u8> {
     let mut output = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                if output.len() < COMMAND_OUTPUT_MAX_BYTES {
-                    let remaining = COMMAND_OUTPUT_MAX_BYTES - output.len();
-                    let take = count.min(remaining);
-                    output.extend_from_slice(&buffer[..take]);
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
+    let _ = pipe.by_ref().take(COMMAND_OUTPUT_MAX_BYTES as u64).read_to_end(&mut output);
+    let _ = copy(&mut pipe, &mut sink());
     output
 }

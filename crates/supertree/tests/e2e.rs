@@ -1,7 +1,9 @@
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
 struct Sandbox {
     root: PathBuf,
@@ -125,9 +127,7 @@ fn collect_mounts(root: &Path, mounts: &mut Vec<PathBuf>) {
     }
 }
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_supertree")
-}
+fn bin() -> &'static str { env!("CARGO_BIN_EXE_supertree") }
 
 fn git(cwd: &Path, args: &[&str]) -> Output {
     let mut all = vec!["-C", cwd.to_str().unwrap()];
@@ -183,8 +183,7 @@ fn supertree_ok_with_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> St
 }
 
 fn supertree_with_input(cwd: &Path, args: &[&str], input: &[u8]) -> Output {
-    use std::io::Write;
-    use std::process::Stdio;
+    use std::{io::Write, process::Stdio};
 
     let mut child = Command::new(bin())
         .current_dir(cwd)
