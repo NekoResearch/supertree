@@ -1553,6 +1553,87 @@ fn tui_navigation_render_and_decode_property() {
 }
 
 #[test]
+fn fast_repo_discovery_and_refs_match_git_property() {
+    let root = TempRoot::new("fast-git");
+    let repo = init_repo(&root);
+    let main = repo.main_root.clone();
+    let linked = root.at(&["linked"]);
+    git::run(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked-branch",
+            linked.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+    fs::create_dir_all(linked.join("src")).unwrap();
+    let head = git::head_commit(&main).unwrap();
+    git::create_branch(&main, "fast-loose", &head).unwrap();
+    git::create_branch(&main, "fast-packed", &head).unwrap();
+    git::run(&main, &["pack-refs", "--all"]).unwrap();
+    for dir in [
+        main.clone(),
+        main.join("src"),
+        linked.clone(),
+        linked.join("src"),
+    ] {
+        let discovered = Repo::discover_in(&dir).unwrap();
+        let common = git::run(
+            &dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .unwrap();
+        assert_eq!(discovered.common_dir, PathBuf::from(common.trim()));
+        assert_eq!(discovered.main_root, main);
+        assert_eq!(
+            discovered.state_dir,
+            discovered.common_dir.join("supertree")
+        );
+        assert_eq!(
+            discovered.clone_root,
+            discovered
+                .main_root
+                .parent()
+                .unwrap()
+                .join(format!("{}.supertree", discovered.repo_name))
+        );
+    }
+    for branch in ["main", "fast-loose", "fast-packed", "linked-branch"] {
+        let expected = git::run(
+            &main,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            git::branch_head(&main, branch).unwrap(),
+            expected.trim(),
+            "branch {branch}"
+        );
+    }
+    assert!(git::branch_head(&main, "does-not-exist").is_none());
+    assert_eq!(git::head_commit(&main).unwrap(), head);
+    assert_eq!(git::head_commit(&linked).unwrap(), head);
+    git::run(&linked, &["checkout", "--detach", "-q", &head]).unwrap();
+    assert_eq!(git::head_commit(&linked).unwrap(), head);
+    git::run(
+        &main,
+        &["worktree", "remove", "--force", linked.to_str().unwrap()],
+    )
+    .unwrap();
+    let missing = main.join("does-not-exist");
+    assert!(Repo::discover_in(&missing).is_err());
+}
+
+#[test]
 fn copy_directories_and_globs_property() {
     let root = TempRoot::new("copyglob");
     let repo = init_repo(&root);

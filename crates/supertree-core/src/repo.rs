@@ -7,6 +7,103 @@ use crate::util::{Res, fail, write_atomic};
 
 pub const NAME_MAX: usize = 64;
 
+fn resolve_git_file(ancestor: &Path, dotgit: &Path) -> Option<(PathBuf, PathBuf)> {
+    assert!(ancestor.is_absolute());
+    assert!(dotgit.is_absolute());
+    let meta = fs::symlink_metadata(dotgit).ok()?;
+    if meta.is_dir() {
+        let git_dir = fs::canonicalize(dotgit).ok()?;
+        return Some((ancestor.to_path_buf(), git_dir));
+    }
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let text = fs::read_to_string(dotgit).ok()?;
+    let pointer = text.trim().strip_prefix("gitdir: ")?;
+    let raw = Path::new(pointer);
+    let git_dir = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        ancestor.join(raw)
+    };
+    let git_dir = fs::canonicalize(git_dir).ok()?;
+    let common_file = git_dir.join("commondir");
+    if common_file.is_file() {
+        let meta = fs::metadata(&common_file).ok()?;
+        if meta.len() > 4096 {
+            return None;
+        }
+        let text = fs::read_to_string(&common_file).ok()?;
+        let value = text.trim();
+        if value.is_empty() {
+            return None;
+        }
+        let raw = Path::new(value);
+        let common = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            git_dir.join(raw)
+        };
+        let common = fs::canonicalize(common).ok()?;
+        let root = if common.file_name().is_some_and(|name| name == ".git") {
+            common.parent()?.to_path_buf()
+        } else {
+            ancestor.to_path_buf()
+        };
+        return Some((root, common));
+    }
+    Some((ancestor.to_path_buf(), git_dir))
+}
+
+fn discover_direct(cwd: &Path) -> Option<Repo> {
+    assert!(cwd.is_absolute());
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_CEILING_DIRECTORIES",
+    ] {
+        if std::env::var_os(key).is_some() {
+            return None;
+        }
+    }
+    let cwd = fs::canonicalize(cwd).ok()?;
+    let mut current = Some(cwd.as_path());
+    let mut depth = 0u32;
+    let mut found: Option<(PathBuf, PathBuf)> = None;
+    while let Some(dir) = current {
+        depth += 1;
+        if depth > 4096 {
+            return None;
+        }
+        let dotgit = dir.join(".git");
+        if fs::symlink_metadata(&dotgit).is_ok() {
+            if cwd.starts_with(&dotgit) {
+                return None;
+            }
+            found = resolve_git_file(dir, &dotgit);
+            break;
+        }
+        current = dir.parent();
+    }
+    let (main_root, common_dir) = found?;
+    let repo_name = main_root
+        .file_name()
+        .and_then(|name| name.to_str())?
+        .to_string();
+    let parent = main_root.parent()?;
+    let clone_root = parent.join(format!("{repo_name}.supertree"));
+    let state_dir = common_dir.join("supertree");
+    assert!(state_dir.starts_with(&common_dir));
+    Some(Repo {
+        main_root,
+        common_dir,
+        state_dir,
+        repo_name,
+        clone_root,
+    })
+}
+
 pub struct Repo {
     pub main_root: PathBuf,
     pub common_dir: PathBuf,
@@ -23,6 +120,13 @@ impl Repo {
 
     pub fn discover_in(cwd: &Path) -> Res<Self> {
         assert!(cwd.is_absolute());
+        if let Some(repo) = discover_direct(cwd) {
+            return Ok(repo);
+        }
+        Self::discover_git(cwd)
+    }
+
+    fn discover_git(cwd: &Path) -> Res<Self> {
         let output = git::run(
             cwd,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],

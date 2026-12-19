@@ -200,7 +200,6 @@ pub fn run_command(
 ) -> Res<CommandResult> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    use std::time::Instant;
     assert!(!what.is_empty());
     assert!(!timeout.is_zero());
     command
@@ -211,7 +210,8 @@ pub fn run_command(
     let mut child = command.spawn().map_err(|e| format!("{what}: {e}"))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let deadline = Instant::now() + timeout;
+    let pid = i32::try_from(child.id()).ok().filter(|pid| *pid > 0);
+    let (status_tx, status_rx) = std::sync::mpsc::sync_channel(1);
     let mut timed_out = false;
     let (status, stdout, stderr) = std::thread::scope(|scope| {
         let out_handle = scope.spawn(move || match stdout_pipe {
@@ -222,24 +222,23 @@ pub fn run_command(
             Some(pipe) => read_capped(pipe),
             None => Vec::new(),
         });
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        if let Ok(pid) = i32::try_from(child.id()) {
-                            assert!(pid > 0);
-                            let _ = unsafe { kill(-pid, SIGKILL) };
-                        }
-                        let _ = child.kill();
-                        break child.wait().ok();
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+        let wait_handle = scope.spawn(move || {
+            let status = child.wait().ok();
+            let _ = status_tx.send(status);
+        });
+        let status = match status_rx.recv_timeout(timeout) {
+            Ok(status) => status,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                timed_out = true;
+                if let Some(pid) = pid {
+                    let _ = unsafe { kill(-pid, SIGKILL) };
+                    let _ = unsafe { kill(pid, SIGKILL) };
                 }
-                Err(_) => break None,
+                status_rx.recv().ok().flatten()
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
         };
+        let _ = wait_handle.join();
         (
             status,
             out_handle.join().unwrap_or_default(),

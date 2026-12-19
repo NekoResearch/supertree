@@ -155,8 +155,116 @@ pub fn delete_created_branch(main_root: &Path, branch: &str, commit: &str) -> Re
     ))
 }
 
+fn direct_git_dir(worktree: &Path) -> Option<PathBuf> {
+    assert!(worktree.is_absolute());
+    let dotgit = worktree.join(".git");
+    let meta = fs::symlink_metadata(&dotgit).ok()?;
+    if meta.is_dir() {
+        return fs::canonicalize(dotgit).ok();
+    }
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let text = fs::read_to_string(&dotgit).ok()?;
+    let pointer = text.trim().strip_prefix("gitdir: ")?;
+    let raw = Path::new(pointer);
+    let path = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        worktree.join(raw)
+    };
+    fs::canonicalize(path).ok()
+}
+
+fn direct_common_dir(git_dir: &Path) -> Option<PathBuf> {
+    assert!(git_dir.is_absolute());
+    let common_file = git_dir.join("commondir");
+    if common_file.is_file() {
+        let meta = fs::metadata(&common_file).ok()?;
+        if meta.len() > 4096 {
+            return None;
+        }
+        let text = fs::read_to_string(&common_file).ok()?;
+        let value = text.trim();
+        if value.is_empty() {
+            return None;
+        }
+        let raw = Path::new(value);
+        let path = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            git_dir.join(raw)
+        };
+        return fs::canonicalize(path).ok();
+    }
+    Some(git_dir.to_path_buf())
+}
+
+fn direct_ref_sha(common_dir: &Path, full_ref: &str) -> Option<Option<String>> {
+    assert!(common_dir.is_absolute());
+    assert!(full_ref.starts_with("refs/"));
+    if common_dir.join("reftable").is_dir() {
+        return None;
+    }
+    let ref_path = common_dir.join(full_ref);
+    match fs::read_to_string(&ref_path) {
+        Ok(text) => {
+            let value = text.trim();
+            if value.is_empty() || value.starts_with("ref:") || value.len() > 128 {
+                return None;
+            }
+            validate_commit(value).ok()?;
+            Some(Some(value.to_string()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let packed = common_dir.join("packed-refs");
+            let text = match fs::read_to_string(&packed) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Some(None);
+                }
+                Err(_) => return None,
+            };
+            if text.len() > 16 * 1024 * 1024 {
+                return None;
+            }
+            for line in text.lines() {
+                if line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let Some((sha, name)) = line.split_once(' ') else {
+                    continue;
+                };
+                if name == full_ref {
+                    validate_commit(sha).ok()?;
+                    return Some(Some(sha.to_string()));
+                }
+            }
+            Some(None)
+        }
+        Err(_) => None,
+    }
+}
+
+fn direct_git_dir_pair(main_root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let git_dir = direct_git_dir(main_root)?;
+    let common_dir = direct_common_dir(&git_dir)?;
+    Some((git_dir, common_dir))
+}
+
 pub fn branch_head(main_root: &Path, branch: &str) -> Option<String> {
     assert!(main_root.is_absolute());
+    if !branch.is_empty() && !branch.starts_with('-') {
+        let safe = Path::new(branch)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)));
+        if safe
+            && let Some((_, common_dir)) = direct_git_dir_pair(main_root)
+            && let Some(result) = direct_ref_sha(&common_dir, &format!("refs/heads/{branch}"))
+        {
+            return result;
+        }
+    }
     let output = git_output(
         main_root,
         &[
@@ -251,6 +359,27 @@ pub fn refresh_index(wt: &Path) -> Res<()> {
 
 pub fn head_commit(dir: &Path) -> Res<String> {
     assert!(dir.is_absolute());
+    if let Some(git_dir) = direct_git_dir(dir) {
+        let head_path = git_dir.join("HEAD");
+        if let Ok(meta) = fs::metadata(&head_path)
+            && meta.len() <= 4096
+            && let Ok(text) = fs::read_to_string(&head_path)
+        {
+            let value = text.trim();
+            if validate_commit(value).is_ok() {
+                return Ok(value.to_string());
+            }
+            if let Some(refname) = value.strip_prefix("ref: ") {
+                let refname = refname.trim();
+                if refname.starts_with("refs/")
+                    && let Some(common_dir) = direct_common_dir(&git_dir)
+                    && let Some(Some(commit)) = direct_ref_sha(&common_dir, refname)
+                {
+                    return Ok(commit);
+                }
+            }
+        }
+    }
     let out = run(dir, &["rev-parse", "HEAD"])?;
     let commit = out.trim().to_string();
     validate_commit(&commit)?;

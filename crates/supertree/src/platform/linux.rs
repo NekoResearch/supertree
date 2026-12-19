@@ -521,6 +521,12 @@ fn create_btrfs_image(repo: &Repo, image: &Path, size: u64) -> Res<()> {
 
 fn tree_bytes(root: &Path) -> u64 {
     assert!(root.is_absolute());
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if !root_meta.is_dir() {
+        return root_meta.len();
+    }
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0u32;
@@ -529,17 +535,22 @@ fn tree_bytes(root: &Path) -> u64 {
         if visited > 1_000_000 {
             break;
         }
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
+        let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        if metadata.is_dir() {
-            if let Ok(entries) = fs::read_dir(&path) {
-                for entry in entries.flatten() {
-                    stack.push(entry.path());
-                }
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 1_000_000 {
+                break;
             }
-        } else {
-            total = total.saturating_add(metadata.len());
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total = total.saturating_add(metadata.len());
+            }
         }
     }
     total
@@ -1231,317 +1242,86 @@ impl Backend for DirBackend {
     }
 }
 
-impl Backend for LinuxBackend {
-    fn name(&self) -> &'static str {
-        "linux"
-    }
+macro_rules! linux_dispatch {
+    ($(fn $name:ident($repo:ident : &Repo $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
+        impl Backend for LinuxBackend {
+            fn name(&self) -> &'static str {
+                "linux"
+            }
 
-    fn prepare_volume(&self, repo: &Repo, config: &Config) -> Res<()> {
-        let forced = backend_override()?;
-        if forced == Some(Mode::Dir) {
-            self.set_mode(repo, Mode::Dir)?;
-            return self.dir.prepare_volume(repo, config);
-        }
-        match self.btrfs.prepare_volume(repo, config) {
-            Ok(()) => self.set_mode(repo, Mode::Btrfs),
-            Err(error) => {
-                if forced == Some(Mode::Btrfs) {
-                    return Err(error);
+            fn prepare_volume(&self, repo: &Repo, config: &Config) -> Res<()> {
+                let forced = backend_override()?;
+                if forced == Some(Mode::Dir) {
+                    self.set_mode(repo, Mode::Dir)?;
+                    return self.dir.prepare_volume(repo, config);
                 }
-                let _ = self.btrfs.teardown_volume(repo);
-                let _ = fs::remove_file(repo.state_dir.join(IMAGE_FILE));
-                let _ = fs::remove_dir_all(repo.state_dir.join(SEED_DIR));
-                let _ = fs::remove_dir(&repo.clone_root);
-                eprintln!(
-                    "supertree: warning: btrfs backend unavailable ({error}); using directory copies"
-                );
-                self.set_mode(repo, Mode::Dir)?;
-                self.dir.prepare_volume(repo, config)
+                match self.btrfs.prepare_volume(repo, config) {
+                    Ok(()) => self.set_mode(repo, Mode::Btrfs),
+                    Err(error) => {
+                        if forced == Some(Mode::Btrfs) {
+                            return Err(error);
+                        }
+                        let _ = self.btrfs.teardown_volume(repo);
+                        let _ = fs::remove_file(repo.state_dir.join(IMAGE_FILE));
+                        let _ = fs::remove_dir_all(repo.state_dir.join(SEED_DIR));
+                        let _ = fs::remove_dir(&repo.clone_root);
+                        eprintln!(
+                            "supertree: warning: btrfs backend unavailable ({error}); using directory copies"
+                        );
+                        self.set_mode(repo, Mode::Dir)?;
+                        self.dir.prepare_volume(repo, config)
+                    }
+                }
             }
-        }
-    }
 
-    fn ensure_volume(&self, repo: &Repo) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.ensure_volume(repo),
-            Mode::Dir => self.dir.ensure_volume(repo),
-        }
-    }
-
-    fn volume_available(&self, repo: &Repo) -> bool {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.volume_available(repo),
-            Mode::Dir => self.dir.volume_available(repo),
-        }
-    }
-
-    fn teardown_volume(&self, repo: &Repo) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.teardown_volume(repo),
-            Mode::Dir => self.dir.teardown_volume(repo),
-        }
-    }
-
-    fn golden_begin(
-        &self,
-        repo: &Repo,
-        config: &Config,
-        generation: u32,
-        fresh: bool,
-    ) -> Res<GoldenStart> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.golden_begin(repo, config, generation, fresh),
-            Mode::Dir => self.dir.golden_begin(repo, config, generation, fresh),
-        }
-    }
-
-    fn golden_seal(&self, repo: &Repo, generation: u32) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.golden_seal(repo, generation),
-            Mode::Dir => self.dir.golden_seal(repo, generation),
-        }
-    }
-
-    fn golden_discard(&self, repo: &Repo, generation: u32) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.golden_discard(repo, generation),
-            Mode::Dir => self.dir.golden_discard(repo, generation),
-        }
-    }
-
-    fn golden_destroy(&self, repo: &Repo, generation: u32) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.golden_destroy(repo, generation),
-            Mode::Dir => self.dir.golden_destroy(repo, generation),
-        }
-    }
-
-    fn golden_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.golden_cleanup_all(repo),
-            Mode::Dir => self.dir.golden_cleanup_all(repo),
-        }
-    }
-
-    fn clone_create_cold(
-        &self,
-        repo: &Repo,
-        golden_generation: u32,
-        name: &str,
-        target_mount: &Path,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => {
-                self.btrfs
-                    .clone_create_cold(repo, golden_generation, name, target_mount)
+            fn ensure_volume(&self, repo: &Repo) -> Res<()> {
+                match self.mode(repo) {
+                    Mode::Btrfs => self.btrfs.ensure_volume(repo),
+                    Mode::Dir => self.dir.ensure_volume(repo),
+                }
             }
-            Mode::Dir => self
-                .dir
-                .clone_create_cold(repo, golden_generation, name, target_mount),
-        }
-    }
 
-    fn clone_activate(&self, repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_activate(repo, name, target_mount),
-            Mode::Dir => self.dir.clone_activate(repo, name, target_mount),
+            $(
+                fn $name(&self, $repo: &Repo $(, $arg: $ty)*) -> $ret {
+                    match self.mode($repo) {
+                        Mode::Btrfs => self.btrfs.$name($repo $(, $arg)*),
+                        Mode::Dir => self.dir.$name($repo $(, $arg)*),
+                    }
+                }
+            )*
         }
-    }
+    };
+}
 
-    fn clone_mount(&self, repo: &Repo, name: &str, target_mount: &Path) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_mount(repo, name, target_mount),
-            Mode::Dir => self.dir.clone_mount(repo, name, target_mount),
-        }
-    }
-
-    fn clone_attached(&self, repo: &Repo, name: &str, target_mount: &Path) -> bool {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_attached(repo, name, target_mount),
-            Mode::Dir => self.dir.clone_attached(repo, name, target_mount),
-        }
-    }
-
-    fn clone_abort(&self, repo: &Repo, name: &str, target_mount: &Path, force: bool) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_abort(repo, name, target_mount, force),
-            Mode::Dir => self.dir.clone_abort(repo, name, target_mount, force),
-        }
-    }
-
-    fn clone_relocate(&self, repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_relocate(repo, from_mount, to_mount),
-            Mode::Dir => self.dir.clone_relocate(repo, from_mount, to_mount),
-        }
-    }
-
-    fn trash_settle(&self, repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.trash_settle(repo, hidden_mount, force),
-            Mode::Dir => self.dir.trash_settle(repo, hidden_mount, force),
-        }
-    }
-
-    fn trash_restore(
-        &self,
-        repo: &Repo,
-        name: &str,
-        mount: &Path,
-        hidden_mount: &Path,
-        force: bool,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self
-                .btrfs
-                .trash_restore(repo, name, mount, hidden_mount, force),
-            Mode::Dir => self
-                .dir
-                .trash_restore(repo, name, mount, hidden_mount, force),
-        }
-    }
-
-    fn trash_delete(&self, repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.trash_delete(repo, hidden_mount, force),
-            Mode::Dir => self.dir.trash_delete(repo, hidden_mount, force),
-        }
-    }
-
-    fn clone_fork(
-        &self,
-        repo: &Repo,
-        source_name: &str,
-        source_mount: &Path,
-        target_name: &str,
-        target_mount: &Path,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => {
-                self.btrfs
-                    .clone_fork(repo, source_name, source_mount, target_name, target_mount)
-            }
-            Mode::Dir => {
-                self.dir
-                    .clone_fork(repo, source_name, source_mount, target_name, target_mount)
-            }
-        }
-    }
-
-    fn pool_create(
-        &self,
-        repo: &Repo,
-        golden: &GoldenMeta,
-        slot: u32,
-        slot_mount: &Path,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.pool_create(repo, golden, slot, slot_mount),
-            Mode::Dir => self.dir.pool_create(repo, golden, slot, slot_mount),
-        }
-    }
-
-    fn pool_slot_live(&self, repo: &Repo, slot: u32, slot_mount: &Path) -> bool {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.pool_slot_live(repo, slot, slot_mount),
-            Mode::Dir => self.dir.pool_slot_live(repo, slot, slot_mount),
-        }
-    }
-
-    fn pool_claim(&self, repo: &Repo, slot: u32, name: &str, target_mount: &Path) -> Res<bool> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.pool_claim(repo, slot, name, target_mount),
-            Mode::Dir => self.dir.pool_claim(repo, slot, name, target_mount),
-        }
-    }
-
-    fn pool_cleanup(&self, repo: &Repo, slot: u32, slot_mount: &Path) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.pool_cleanup(repo, slot, slot_mount),
-            Mode::Dir => self.dir.pool_cleanup(repo, slot, slot_mount),
-        }
-    }
-
-    fn cleanup_pool_strays(&self, repo: &Repo) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.cleanup_pool_strays(repo),
-            Mode::Dir => self.dir.cleanup_pool_strays(repo),
-        }
-    }
-
-    fn clone_bytes(&self, repo: &Repo, name: &str, mount: &Path) -> u64 {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.clone_bytes(repo, name, mount),
-            Mode::Dir => self.dir.clone_bytes(repo, name, mount),
-        }
-    }
-
-    fn checkpoint_create(
-        &self,
-        repo: &Repo,
-        name: &str,
-        clone_mount: &Path,
-        checkpoint_dir: &Path,
-        id: &str,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => {
-                self.btrfs
-                    .checkpoint_create(repo, name, clone_mount, checkpoint_dir, id)
-            }
-            Mode::Dir => self
-                .dir
-                .checkpoint_create(repo, name, clone_mount, checkpoint_dir, id),
-        }
-    }
-
-    fn checkpoint_restore(
-        &self,
-        repo: &Repo,
-        name: &str,
-        clone_mount: &Path,
-        checkpoint_dir: &Path,
-        id: &str,
-        force: bool,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => {
-                self.btrfs
-                    .checkpoint_restore(repo, name, clone_mount, checkpoint_dir, id, force)
-            }
-            Mode::Dir => {
-                self.dir
-                    .checkpoint_restore(repo, name, clone_mount, checkpoint_dir, id, force)
-            }
-        }
-    }
-
-    fn checkpoint_delete(
-        &self,
-        repo: &Repo,
-        name: &str,
-        checkpoint_dir: &Path,
-        id: &str,
-    ) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.checkpoint_delete(repo, name, checkpoint_dir, id),
-            Mode::Dir => self.dir.checkpoint_delete(repo, name, checkpoint_dir, id),
-        }
-    }
-
-    fn checkpoint_cleanup_clone(&self, repo: &Repo, name: &str) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.checkpoint_cleanup_clone(repo, name),
-            Mode::Dir => self.dir.checkpoint_cleanup_clone(repo, name),
-        }
-    }
-
-    fn checkpoint_cleanup_all(&self, repo: &Repo) -> Res<()> {
-        match self.mode(repo) {
-            Mode::Btrfs => self.btrfs.checkpoint_cleanup_all(repo),
-            Mode::Dir => self.dir.checkpoint_cleanup_all(repo),
-        }
-    }
+linux_dispatch! {
+    fn volume_available(repo: &Repo) -> bool;
+    fn teardown_volume(repo: &Repo) -> Res<()>;
+    fn golden_begin(repo: &Repo, config: &Config, generation: u32, fresh: bool) -> Res<GoldenStart>;
+    fn golden_seal(repo: &Repo, generation: u32) -> Res<()>;
+    fn golden_discard(repo: &Repo, generation: u32) -> Res<()>;
+    fn golden_destroy(repo: &Repo, generation: u32) -> Res<()>;
+    fn golden_cleanup_all(repo: &Repo) -> Res<()>;
+    fn clone_create_cold(repo: &Repo, golden_generation: u32, name: &str, target_mount: &Path) -> Res<()>;
+    fn clone_activate(repo: &Repo, name: &str, target_mount: &Path) -> Res<()>;
+    fn clone_mount(repo: &Repo, name: &str, target_mount: &Path) -> Res<()>;
+    fn clone_attached(repo: &Repo, name: &str, target_mount: &Path) -> bool;
+    fn clone_abort(repo: &Repo, name: &str, target_mount: &Path, force: bool) -> Res<()>;
+    fn clone_relocate(repo: &Repo, from_mount: &Path, to_mount: &Path) -> Res<()>;
+    fn trash_settle(repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
+    fn trash_restore(repo: &Repo, name: &str, mount: &Path, hidden_mount: &Path, force: bool) -> Res<()>;
+    fn trash_delete(repo: &Repo, hidden_mount: &Path, force: bool) -> Res<()>;
+    fn clone_fork(repo: &Repo, source_name: &str, source_mount: &Path, target_name: &str, target_mount: &Path) -> Res<()>;
+    fn pool_create(repo: &Repo, golden: &GoldenMeta, slot: u32, slot_mount: &Path) -> Res<()>;
+    fn pool_slot_live(repo: &Repo, slot: u32, slot_mount: &Path) -> bool;
+    fn pool_claim(repo: &Repo, slot: u32, name: &str, target_mount: &Path) -> Res<bool>;
+    fn pool_cleanup(repo: &Repo, slot: u32, slot_mount: &Path) -> Res<()>;
+    fn cleanup_pool_strays(repo: &Repo) -> Res<()>;
+    fn clone_bytes(repo: &Repo, name: &str, mount: &Path) -> u64;
+    fn checkpoint_create(repo: &Repo, name: &str, clone_mount: &Path, checkpoint_dir: &Path, id: &str) -> Res<()>;
+    fn checkpoint_restore(repo: &Repo, name: &str, clone_mount: &Path, checkpoint_dir: &Path, id: &str, force: bool) -> Res<()>;
+    fn checkpoint_delete(repo: &Repo, name: &str, checkpoint_dir: &Path, id: &str) -> Res<()>;
+    fn checkpoint_cleanup_clone(repo: &Repo, name: &str) -> Res<()>;
+    fn checkpoint_cleanup_all(repo: &Repo) -> Res<()>;
 }
 
 #[cfg(test)]
