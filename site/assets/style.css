@@ -86,22 +86,42 @@ header.site-header {
 
 .brand {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: clamp(24px, 2.3vw, 36px);
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  align-items: center;
+  gap: 14px;
+  letter-spacing: normal;
   line-height: 1;
   text-decoration: none;
+  text-transform: none;
   white-space: nowrap;
 }
 
-.brand span {
+.brand-mark {
+  display: block;
+  flex: none;
+  width: clamp(38px, 3.3vw, 52px);
+  height: auto;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brand-name {
+  font-size: clamp(24px, 2.3vw, 36px);
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 0.95;
+}
+
+.brand-sub {
   color: var(--ink-light);
   font-family: var(--font-mono);
   font-size: clamp(11px, 0.8vw, 13px);
   font-weight: 400;
   letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 .menu-list {
@@ -904,7 +924,20 @@ footer.site-footer {
   }
 
   .brand {
-    font-size: 24px;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 36px;
+  }
+
+  .brand-name {
+    font-size: 23px;
+  }
+
+  .brand-sub {
+    font-size: 9px;
+    letter-spacing: 0.1em;
   }
 
   .menu-list {
