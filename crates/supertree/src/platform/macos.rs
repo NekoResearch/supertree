@@ -19,8 +19,8 @@ use supertree_core::{
     model::{Config, GoldenMeta},
     repo::Repo,
     util::{
-        Res, command_timeout, fail, now_id, read_paths_opt, remove_dir_if, remove_file_if,
-        remove_tree_if, run_command,
+        Res, command_timeout, fail, now_id, read_paths_opt, remove_file_if, remove_tree_if,
+        run_command,
     },
 };
 const POOL_PREFIX: &str = ".supertree-pool-";
@@ -130,10 +130,10 @@ fn asif_attach_args(image: &Path, mount: &Path) -> Vec<OsString> {
     args.extend([mount.as_os_str().to_owned(), image.as_os_str().to_owned()]);
     args
 }
-fn eject_args(mount: &Path, force: bool) -> Vec<OsString> {
+fn detach_args(mount: &Path, force: bool) -> Vec<OsString> {
     assert!(mount.is_absolute());
-    let mut args = os_args("eject");
-    args.extend(force.then(|| os("force")));
+    let mut args = os_args("detach");
+    args.extend(force.then(|| os("-force")));
     args.push(mount.as_os_str().to_owned());
     args
 }
@@ -151,6 +151,82 @@ fn clone_image_file(source: &Path, target: &Path) -> Res<()> {
     ensure!(rc == 0, "clonefile {from} -> {to}: {}", io::Error::last_os_error());
     Ok(())
 }
+fn managed_mount_root() -> PathBuf {
+    std::env::temp_dir().join("supertree-mounts")
+}
+
+fn managed_mount_target(m: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    m.hash(&mut hasher);
+    managed_mount_root().join(format!("{}-{:016x}", now_id(), hasher.finish()))
+}
+
+fn mounted_link_target(m: &Path) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(m).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let target = fs::read_link(m).ok()?;
+    let absolute = if target.is_absolute() {
+        target
+    } else {
+        m.parent()?.join(target)
+    };
+    let root = managed_mount_root();
+    (absolute.starts_with(&root) && absolute != root).then_some(absolute)
+}
+
+fn remove_mount_path(m: &Path) -> Res<()> {
+    let path = m.to_path_buf();
+    if let Some(target) = mounted_link_target(&path) {
+        remove_file_if(&path)?;
+        if target.exists() {
+            fs::remove_dir_all(&target)
+                .map_err(|e| format!("remove mount target {}: {e}", target.display()))?;
+        }
+        return Ok(());
+    }
+    if path.symlink_metadata().is_ok() {
+        remove_tree_if(&path)?;
+    }
+    Ok(())
+}
+
+fn attach_sparse_with_symlink_mount(img: &Path, m: &Path) -> Res<String> {
+    assert!(img.is_absolute());
+    assert!(m.is_absolute());
+    let target = managed_mount_target(m);
+    if target.exists() {
+        fs::remove_dir_all(&target)
+            .map_err(|e| format!("clear mount target {}: {e}", target.display()))?;
+    }
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("create mount target {}: {e}", target.display()))?;
+    if let Ok(meta) = m.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            fs::remove_file(m).map_err(|e| format!("replace mount link {}: {e}", m.display()))?;
+        } else {
+            fs::remove_dir(m).map_err(|e| format!("replace mount point {}: {e}", m.display()))?;
+        }
+    }
+    if let Some(parent) = m.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create mount parent {}: {e}", parent.display()))?;
+    }
+    std::os::unix::fs::symlink(&target, m)
+        .map_err(|e| format!("link mount point {}: {e}", m.display()))?;
+    let mut args = os_args("attach -nobrowse -noautoopen -noverify -mountpoint");
+    args.extend([m.as_os_str().to_owned(), img.as_os_str().to_owned()]);
+    match run("hdiutil", &args, "attach image") {
+        Ok(output) => Ok(output),
+        Err(error) => {
+            let _ = remove_mount_path(m);
+            Err(error)
+        }
+    }
+}
+
 const ATTACH_ATTEMPTS_MAX: u32 = 6;
 fn attach(img: &Path, m: &Path) -> Res<()> {
     assert!(img.is_absolute());
@@ -163,7 +239,11 @@ fn attach(img: &Path, m: &Path) -> Res<()> {
             MacosImageFormat::Sparse => {
                 let mut args = os_args("attach -nobrowse -noautoopen -noverify -mountpoint");
                 args.extend([m.as_os_str().to_owned(), img.as_os_str().to_owned()]);
-                run("hdiutil", &args, "attach image")
+                match run("hdiutil", &args, "attach image") {
+                    Ok(output) => Ok(output),
+                    Err(_) if !is_mounted(m) => attach_sparse_with_symlink_mount(img, m),
+                    Err(error) => Err(error),
+                }
             }
             MacosImageFormat::Asif => {
                 run("diskutil", &asif_attach_args(img, m), "attach ASIF image")
@@ -207,20 +287,21 @@ fn detach(mount: &Path, force: bool) -> Res<()> {
     if !is_mounted(mount) {
         return Ok(());
     }
-    let result = run("diskutil", &eject_args(mount, force), &format!("eject {}", mount.display()));
+    let result = run("hdiutil", &detach_args(mount, force), &format!("detach {}", mount.display()));
     if let Err(error) = result {
         if is_mounted(mount) {
             return Err(error);
         }
         return Ok(());
     }
-    ensure!(!is_mounted(mount), "still mounted after eject: {}", mount.display());
+    ensure!(!is_mounted(mount), "still mounted after detach: {}", mount.display());
     Ok(())
 }
 fn is_mounted(path: &Path) -> bool {
     assert!(path.is_absolute());
-    let Ok(meta) = fs::metadata(path) else { return false };
-    let Some(parent) = path.parent() else { return false };
+    let Ok(resolved) = fs::canonicalize(path) else { return false };
+    let Ok(meta) = fs::metadata(&resolved) else { return false };
+    let Some(parent) = resolved.parent() else { return false };
     let Ok(parent_meta) = fs::metadata(parent) else { return false };
     meta.is_dir() && meta.dev() != parent_meta.dev()
 }
@@ -238,16 +319,20 @@ fn write_never_index(mount: &Path) -> Res<()> {
 }
 fn activate(a: &Path, m: &Path) -> Res<()> { attach(a, m).and_then(|()| write_never_index(m)) }
 fn release_mount(m: &Path, f: bool) -> Res<()> {
-    let _ = is_mounted(m).then(|| detach(m, f)).transpose()?;
-    (!is_mounted(m) && m.exists()).then(|| remove_tree_if(m)).transpose().map(|_| ())
-}
-fn detach_and_clear(m: &Path, f: bool) -> Res<()> {
-    let _ = is_mounted(m).then(|| detach(m, f)).transpose()?;
-    ensure!(!is_mounted(m), "mount is still attached: {}", m.display());
-    if m.exists() {
-        fs::remove_dir_all(m).map_err(|e| format!("remove mount point {}: {e}", m.display()))?;
+    if is_mounted(m) {
+        detach(m, f)?;
+    }
+    if !is_mounted(m) && m.symlink_metadata().is_ok() {
+        remove_mount_path(m)?;
     }
     Ok(())
+}
+fn detach_and_clear(m: &Path, f: bool) -> Res<()> {
+    if is_mounted(m) {
+        detach(m, f)?;
+    }
+    ensure!(!is_mounted(m), "mount is still attached: {}", m.display());
+    remove_mount_path(m)
 }
 
 impl Backend for MacBackend {
@@ -277,8 +362,7 @@ impl Backend for MacBackend {
         Ok(GoldenStart { root: mount, derived })
     }
     fn golden_seal(&self, r: &Repo, _g: u32) -> Res<()> {
-        detach(&golden_mount(r), false)?;
-        remove_dir_if(&golden_mount(r))
+        detach_and_clear(&golden_mount(r), false)
     }
     fn golden_discard(&self, r: &Repo, _g: u32) -> Res<()> { release_mount(&golden_mount(r), true) }
     fn golden_destroy(&self, _repo: &Repo, _generation: u32) -> Res<()> { Ok(()) }
@@ -385,10 +469,11 @@ impl Backend for MacBackend {
             if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(POOL_PREFIX)) {
                 continue;
             }
-            let _ = is_mounted(&path).then(|| detach(&path, true)).transpose()?;
-            if !is_mounted(&path) && path.exists() {
-                fs::remove_dir_all(&path)
-                    .map_err(|e| format!("remove pool mount {}: {e}", path.display()))?;
+            if is_mounted(&path) {
+                detach(&path, true)?;
+            }
+            if !is_mounted(&path) && path.symlink_metadata().is_ok() {
+                remove_mount_path(&path)?;
             }
         }
         Ok(())
@@ -401,6 +486,23 @@ mod tests {
 
     fn strings(args: &[OsString]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn managed_mount_paths_round_trip_through_a_symlink() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let link = std::env::temp_dir().join(format!("supertree-link-{}-{nanos}", std::process::id()));
+        let target = managed_mount_target(&link);
+        fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(mounted_link_target(&link).as_deref(), Some(target.as_path()));
+        remove_mount_path(&link).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        assert!(!target.exists());
+        assert_eq!(mounted_link_target(Path::new("/tmp/not-a-link")), None);
     }
 
     #[test]
@@ -435,8 +537,8 @@ mod tests {
                 "/tmp/repo/image.asif",
             ]
         );
-        assert_eq!(strings(&eject_args(mount, false)), vec!["eject", "/tmp/repo/mnt"]);
-        assert_eq!(strings(&eject_args(mount, true)), vec!["eject", "force", "/tmp/repo/mnt"]);
+        assert_eq!(strings(&detach_args(mount, false)), vec!["detach", "/tmp/repo/mnt"]);
+        assert_eq!(strings(&detach_args(mount, true)), vec!["detach", "-force", "/tmp/repo/mnt"]);
     }
 
     #[test]
