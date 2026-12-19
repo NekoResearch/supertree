@@ -292,8 +292,9 @@ a.card:hover .arrow-icon {
 .terminal-block {
   width: 100%;
   margin-top: auto;
-  border-top: 1px solid var(--line-soft);
-  padding-top: 22px;
+  border: 1px solid var(--line-soft);
+  background: var(--canvas-white);
+  padding: 16px 18px;
   color: #2c2c2c;
   font-family: var(--font-mono);
   font-size: clamp(13px, 0.95vw, 15px);
@@ -302,8 +303,15 @@ a.card:hover .arrow-icon {
 }
 
 .card.dark .terminal-block {
-  border-top-color: #2c2c2c;
-  color: #b5b5b5;
+  border-color: #2c2c2c;
+  background: #171717;
+  color: #c2c2c2;
+}
+
+.card.row-2 .headline-large {
+  max-width: 100%;
+  font-size: clamp(30px, 2.5vw, 38px);
+  line-height: 1.08;
 }
 
 .prompt::before {
@@ -940,7 +948,7 @@ footer.site-footer {
   }
 
   .headline-large {
-    font-size: clamp(46px, 13vw, 66px);
+    font-size: clamp(44px, 12.4vw, 64px);
   }
 
   .copy {
