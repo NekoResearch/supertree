@@ -1,88 +1,54 @@
-use std::{
-    fs::{File, OpenOptions},
-    io,
-    os::fd::AsRawFd,
-    path::Path,
-};
-
+#[rustfmt::skip]
+use std::{fs::{File, OpenOptions}, io, os::fd::AsRawFd, path::Path};
 use crate::util::{Res, ensure_parent, fail};
-
-unsafe extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-}
-
+#[rustfmt::skip]
+unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 const LOCK_UN: i32 = 8;
-
-pub struct FileLock {
-    _file: File,
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) { let _ = unsafe { flock(self._file.as_raw_fd(), LOCK_UN) }; }
-}
-
+#[rustfmt::skip]
+pub struct FileLock { _file: File }
+#[rustfmt::skip]
+impl Drop for FileLock { fn drop(&mut self) { let _ = unsafe { flock(self._file.as_raw_fd(), LOCK_UN) }; } }
+#[rustfmt::skip]
 impl FileLock {
     pub fn acquire(path: &Path) -> Res<Self> {
-        assert!(path.is_absolute());
-        ensure_parent(path)?;
         let file = open_lock(path)?;
-        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
-        if rc != 0 {
-            return Err(format!("lock {}: {}", path.display(), io::Error::last_os_error()));
-        }
-        Ok(Self { _file: file })
+        lock_result(&file, LOCK_EX).map_err(|e| format!("lock {}: {e}", path.display()))?; Ok(Self { _file: file })
     }
-
     pub fn try_acquire_existing_wait(path: &Path, wait_ms: u32) -> Res<Option<Self>> {
-        assert!(path.is_absolute());
-        assert!(wait_ms <= 60_000);
+        assert!(path.is_absolute()); assert!(wait_ms <= 60_000);
         let file = match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(file) => file, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return fail(format!("open lock {}: {e}", path.display())),
         };
-        let attempts = wait_ms / 20 + 1;
-        for attempt in 0..attempts {
-            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-            if rc == 0 {
-                return Ok(Some(Self { _file: file }));
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::WouldBlock {
-                return Err(format!("lock {}: {error}", path.display()));
-            }
-            if attempt + 1 < attempts {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+        for _ in 0..wait_ms / 20 {
+            if try_lock(&file, path)? { return Ok(Some(Self { _file: file })); }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        Ok(None)
+        Ok(try_lock(&file, path)?.then_some(Self { _file: file }))
     }
-
     pub fn try_acquire(path: &Path) -> Res<Option<Self>> {
-        assert!(path.is_absolute());
-        ensure_parent(path)?;
         let file = open_lock(path)?;
-        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-        if rc == 0 {
-            return Ok(Some(Self { _file: file }));
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() == io::ErrorKind::WouldBlock {
-            return Ok(None);
-        }
-        Err(format!("lock {}: {error}", path.display()))
+        Ok(try_lock(&file, path)?.then_some(Self { _file: file }))
     }
 }
-
+#[rustfmt::skip]
+fn lock_result(file: &File, operation: i32) -> io::Result<()> {
+    let rc = unsafe { flock(file.as_raw_fd(), operation) };
+    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+#[rustfmt::skip]
+fn try_lock(file: &File, path: &Path) -> Res<bool> {
+    match lock_result(file, LOCK_EX | LOCK_NB) {
+        Ok(()) => Ok(true), Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => fail(format!("lock {}: {e}", path.display())),
+    }
+}
+#[rustfmt::skip]
 fn open_lock(path: &Path) -> Res<File> {
-    assert!(path.is_absolute());
-    OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| format!("open lock {}: {e}", path.display()))
+    assert!(path.is_absolute()); ensure_parent(path)?;
+    let mut o = OpenOptions::new();
+    o.create(true).read(true).write(true).truncate(false);
+    o.open(path).map_err(|e| format!("open lock {}: {e}", path.display()))
 }
