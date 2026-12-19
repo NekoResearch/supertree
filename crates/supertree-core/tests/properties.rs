@@ -1348,6 +1348,20 @@ fn hook_context_and_rendering_bounds_property() {
     assert!(settings.contains("\\\\ hooks"));
     assert!(settings.len() <= hooks::HOOK_SETTINGS_MAX_BYTES);
     assert!(hooks::render_claude_settings(Path::new("/tmp/bad\nsettings")).is_err());
+    let plugin = hooks::render_opencode_plugin(binary).unwrap();
+    assert!(plugin.contains(hooks::OPENCODE_PLUGIN_MARKER));
+    assert!(plugin.contains("Plugin.define"));
+    assert!(plugin.contains("id: \"supertree\""));
+    assert!(plugin.contains("session.hook(\"context\""));
+    assert!(plugin.contains("execFile(BINARY, [\"hook\", \"context\"]"));
+    assert!(plugin.contains("\"/tmp/supertree 'bin' dir/supertree\""));
+    assert!(plugin.len() <= hooks::OPENCODE_PLUGIN_MAX_BYTES);
+    assert_eq!(plugin, hooks::render_opencode_plugin(binary).unwrap());
+    assert!(hooks::render_opencode_plugin(Path::new("/tmp/bad\npath")).is_err());
+    assert!(
+        hooks::render_opencode_plugin(&PathBuf::from(format!("/tmp/{}", "x".repeat(4096))))
+            .is_err()
+    );
 }
 
 #[test]

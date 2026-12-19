@@ -9,6 +9,9 @@ pub const HOOK_PATH_FIELD_MAX: usize = 4096;
 pub const HOOK_SCRIPT_MAX_BYTES: usize = 8192;
 pub const HOOK_SETTINGS_MAX_BYTES: usize = 8192;
 pub const HOOK_SCRIPT_MARKER: &str = "# supertree session hook v1";
+pub const OPENCODE_PLUGIN_MARKER: &str =
+    "// Managed by supertree (`supertree hooks uninstall --target opencode` removes it).";
+pub const OPENCODE_PLUGIN_MAX_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookClone {
@@ -182,4 +185,29 @@ pub fn render_claude_settings(script_path: &Path) -> Res<String> {
     assert!(settings.contains("\"SessionStart\""));
     assert!(settings.ends_with("}\n"));
     Ok(settings)
+}
+
+pub fn render_opencode_plugin(binary: &Path) -> Res<String> {
+    assert!(binary.is_absolute());
+    let raw = binary
+        .to_str()
+        .ok_or_else(|| "supertree executable path is not valid UTF-8".to_string())?;
+    validate_line(raw, "supertree executable path")?;
+    if raw.len() > HOOK_PATH_FIELD_MAX {
+        return fail(format!(
+            "supertree executable path is too long: at most {HOOK_PATH_FIELD_MAX} bytes"
+        ));
+    }
+    let escaped = json_escape(raw);
+    let plugin = format!(
+        "{OPENCODE_PLUGIN_MARKER}\nimport {{ Plugin }} from \"@opencode/plugin\";\nimport {{ execFile }} from \"node:child_process\";\n\nconst BINARY = \"{escaped}\";\nconst TIMEOUT_MS = 2000;\nconst MAX_BUFFER = 8192;\n\nfunction readContext(cwd) {{\n  return new Promise((resolve) => {{\n    execFile(BINARY, [\"hook\", \"context\"], {{ cwd, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, encoding: \"utf8\" }}, (error, stdout) => {{\n      resolve(error ? \"\" : String(stdout || \"\").trim());\n    }});\n  }});\n}}\n\nexport default Plugin.define({{\n  id: \"supertree\",\n  async setup(ctx) {{\n    const directory = ctx.location?.project?.canonical ?? ctx.location?.directory ?? process.cwd();\n    await ctx.session.hook(\"context\", async (event) => {{\n      const text = await readContext(directory);\n      if (text) event.system.push({{ type: \"text\", text: text.slice(0, MAX_BUFFER) }});\n    }});\n  }},\n}});\n"
+    );
+    if plugin.len() > OPENCODE_PLUGIN_MAX_BYTES {
+        return fail(format!(
+            "OpenCode plugin exceeds {OPENCODE_PLUGIN_MAX_BYTES} bytes"
+        ));
+    }
+    assert!(plugin.contains("Plugin.define"));
+    assert!(plugin.contains("session.hook(\"context\""));
+    Ok(plugin)
 }

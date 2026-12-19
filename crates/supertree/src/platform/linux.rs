@@ -410,6 +410,36 @@ fn mount_image(image: &Path, mount: &Path) -> Res<()> {
     ))
 }
 
+fn unmount_image(mount: &Path) -> Res<()> {
+    assert!(mount.is_absolute());
+    if !is_mountpoint(mount) {
+        return Ok(());
+    }
+    let direct_error = match run(
+        {
+            let mut command = Command::new("umount");
+            command.arg(mount);
+            command
+        },
+        "unmount btrfs image",
+    ) {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    if !is_mountpoint(mount) {
+        return Ok(());
+    }
+    let mut sudo = Command::new("sudo");
+    sudo.arg("-n").arg("umount").arg(mount);
+    if run(sudo, "sudo -n unmount btrfs image").is_ok() || !is_mountpoint(mount) {
+        return Ok(());
+    }
+    fail(format!(
+        "{direct_error}; run `sudo umount {}`, then retry",
+        mount.display()
+    ))
+}
+
 fn btrfs_tool() -> Res<PathBuf> {
     find_tool("btrfs")
 }
@@ -553,12 +583,7 @@ impl Backend for BtrfsBackend {
     }
 
     fn teardown_volume(&self, repo: &Repo) -> Res<()> {
-        if !is_mountpoint(&repo.clone_root) {
-            return Ok(());
-        }
-        let mut command = Command::new("umount");
-        command.arg(&repo.clone_root);
-        run(command, "unmount btrfs image")?;
+        unmount_image(&repo.clone_root)?;
         if is_mountpoint(&repo.clone_root) {
             return fail(format!("still mounted at {}", repo.clone_root.display()));
         }

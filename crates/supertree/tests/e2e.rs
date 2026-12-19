@@ -43,7 +43,18 @@ fn detach_all(root: &Path) {
         }
         #[cfg(target_os = "linux")]
         {
-            let _ = Command::new("umount").arg("-l").arg(&mount).status();
+            let ok = Command::new("umount")
+                .arg("-l")
+                .arg(&mount)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !ok {
+                let _ = Command::new("sudo")
+                    .args(["-n", "umount", "-l"])
+                    .arg(&mount)
+                    .status();
+            }
         }
     }
 }
@@ -64,6 +75,15 @@ fn detach_clone_for_test(clone_root: &Path, clone_mount: &Path) -> bool {
         let _ = clone_mount;
         for attempt in 0..40u32 {
             let ok = Command::new("umount")
+                .arg(clone_root)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if ok {
+                return true;
+            }
+            let ok = Command::new("sudo")
+                .args(["-n", "umount"])
                 .arg(clone_root)
                 .status()
                 .map(|status| status.success())
@@ -1008,6 +1028,64 @@ fn hooks_setup_and_context_cli() {
             .status
             .success()
     );
+
+    let opencode = supertree_ok(&repo, &["hooks", "install", "--target", "opencode"]);
+    assert!(opencode.contains("hook target opencode (project): installed"));
+    let plugin = repo.join(".opencode/plugins/supertree.js");
+    assert!(plugin.is_file());
+    let plugin_text = fs::read_to_string(&plugin).unwrap();
+    assert!(plugin_text.contains("// Managed by supertree"));
+    assert!(plugin_text.contains("Plugin.define"));
+    assert!(plugin_text.contains("session.hook(\"context\""));
+    assert!(plugin_text.contains("\"hook\", \"context\""));
+    assert!(
+        supertree_ok(&repo, &["hooks", "status", "--target", "opencode"]).contains("installed")
+    );
+    assert!(
+        supertree_ok(&repo, &["hooks", "install", "--target", "opencode"])
+            .contains("already installed")
+    );
+    fs::write(&plugin, "// user edit\n").unwrap();
+    let refused_plugin = supertree(&repo, &["hooks", "uninstall", "--target", "opencode"]);
+    assert!(!refused_plugin.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused_plugin.stderr)
+            .contains("refusing to remove modified opencode hook")
+    );
+    assert_eq!(fs::read_to_string(&plugin).unwrap(), "// user edit\n");
+    fs::remove_file(&plugin).unwrap();
+    assert!(
+        supertree(&repo, &["hooks", "uninstall", "--target", "opencode"])
+            .status
+            .success()
+    );
+
+    let user_opencode = supertree_ok_with_env(
+        &repo,
+        &[
+            "hooks", "install", "--scope", "user", "--target", "opencode",
+        ],
+        &envs,
+    );
+    assert!(user_opencode.contains("hook target opencode (user): installed"));
+    let user_plugin = home.join(".config/opencode/plugins/supertree.js");
+    assert!(user_plugin.is_file());
+    assert!(
+        supertree_ok_with_env(
+            &repo,
+            &[
+                "hooks",
+                "uninstall",
+                "--scope",
+                "user",
+                "--target",
+                "opencode"
+            ],
+            &envs
+        )
+        .contains("hook target opencode (user): removed")
+    );
+    assert!(!user_plugin.exists());
 
     assert!(
         supertree(&repo, &["rm", "alpha", "--force", "--delete-branch"])

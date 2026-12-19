@@ -1,0 +1,222 @@
+{
+  "label": "macOS host (M3/APFS)",
+  "tool": "clove",
+  "binary": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/release/clove-v0.1.61-aarch64-apple-darwin/clove",
+  "binary_sha256": "7acb5ddbb6ae5c4efed97b9fe4391b14ef991afef2f4e919183c45cec180cc52",
+  "version": "clove 0.1.61",
+  "machine": {
+    "platform": "macOS-15.4.1-arm64-arm-64bit-Mach-O",
+    "system": "Darwin",
+    "release": "24.4.0",
+    "machine": "arm64",
+    "python": "3.13.12",
+    "cpu_count": 8,
+    "cpu": "Apple M3",
+    "memory_bytes": 8589934592,
+    "os": "15.4.1",
+    "work_dir": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove"
+  },
+  "fixture": {
+    "tracked_files": 5000,
+    "ignored_files": 20000,
+    "warm_command": "cp -R node_modules-template node_modules",
+    "watched": [
+      "package-lock.json"
+    ],
+    "local_files": [
+      ".env"
+    ]
+  },
+  "method": {
+    "warmup": 1,
+    "timed_runs": 7,
+    "refill_waited_untimed": true,
+    "init_ms": 18452.244082996913,
+    "init_refill_wait_ms": 518.2456659968011
+  },
+  "warmup_runs": [
+    {
+      "iteration": 1,
+      "warmup": true,
+      "branch": "bench-0",
+      "clone_name": "bench-0",
+      "new_ms": 99.95299999718554,
+      "refill_wait_before_ms": 0.09008300548885018,
+      "refill_wait_after_ms": 233.56254199461546,
+      "status_ms": 39.5243750026566,
+      "rm_ms": 448.1955410010414,
+      "purge_ms": 21.22316599707119,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 487424,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-0/app"
+    }
+  ],
+  "runs": [
+    {
+      "iteration": 2,
+      "warmup": false,
+      "branch": "bench-1",
+      "clone_name": "bench-1",
+      "new_ms": 482.90029199415585,
+      "refill_wait_before_ms": 0.2206249992013909,
+      "refill_wait_after_ms": 301.0402090003481,
+      "status_ms": 37.146583999856375,
+      "rm_ms": 543.6640830012038,
+      "purge_ms": 21.927583002252504,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 487424,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-1/app"
+    },
+    {
+      "iteration": 3,
+      "warmup": false,
+      "branch": "bench-2",
+      "clone_name": "bench-2",
+      "new_ms": 110.5026250006631,
+      "refill_wait_before_ms": 0.21429200569400564,
+      "refill_wait_after_ms": 284.12295800080756,
+      "status_ms": 38.448540995887015,
+      "rm_ms": 431.53316600364633,
+      "purge_ms": 21.097292003105395,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 475136,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-2/app"
+    },
+    {
+      "iteration": 4,
+      "warmup": false,
+      "branch": "bench-3",
+      "clone_name": "bench-3",
+      "new_ms": 112.87341699789977,
+      "refill_wait_before_ms": 0.22333300148602575,
+      "refill_wait_after_ms": 292.209625004034,
+      "status_ms": 39.91708300600294,
+      "rm_ms": 472.34533300070325,
+      "purge_ms": 21.958958001050632,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 475136,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-3/app"
+    },
+    {
+      "iteration": 5,
+      "warmup": false,
+      "branch": "bench-4",
+      "clone_name": "bench-4",
+      "new_ms": 108.29633299726993,
+      "refill_wait_before_ms": 0.23291700199479237,
+      "refill_wait_after_ms": 283.24745900317794,
+      "status_ms": 37.782417006383184,
+      "rm_ms": 461.4859580033226,
+      "purge_ms": 26.18675000121584,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 475136,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-4/app"
+    },
+    {
+      "iteration": 6,
+      "warmup": false,
+      "branch": "bench-5",
+      "clone_name": "bench-5",
+      "new_ms": 117.8789589976077,
+      "refill_wait_before_ms": 0.2512909995857626,
+      "refill_wait_after_ms": 266.8627080056467,
+      "status_ms": 37.66083299706224,
+      "rm_ms": 442.86504200135823,
+      "purge_ms": 22.099875001003966,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 471040,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-5/app"
+    },
+    {
+      "iteration": 7,
+      "warmup": false,
+      "branch": "bench-6",
+      "clone_name": "bench-6",
+      "new_ms": 110.67275000095833,
+      "refill_wait_before_ms": 0.27025000599678606,
+      "refill_wait_after_ms": 262.59116600704147,
+      "status_ms": 42.863417002081405,
+      "rm_ms": 466.80870800628327,
+      "purge_ms": 22.255083997151814,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 471040,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-6/app"
+    },
+    {
+      "iteration": 8,
+      "warmup": false,
+      "branch": "bench-7",
+      "clone_name": "bench-7",
+      "new_ms": 113.2162080029957,
+      "refill_wait_before_ms": 0.21941700106253847,
+      "refill_wait_after_ms": 284.50695799983805,
+      "status_ms": 37.263999998685904,
+      "rm_ms": 485.9493750045658,
+      "purge_ms": 21.49529199959943,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 471040,
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-7/app"
+    }
+  ],
+  "summary": {
+    "new_ms": {
+      "n": 7,
+      "median": 112.87341699789977,
+      "p25": 110.58768750081072,
+      "p75": 115.5475835003017,
+      "min": 108.29633299726993,
+      "max": 482.90029199415585
+    },
+    "status_ms": {
+      "n": 7,
+      "median": 37.782417006383184,
+      "p25": 37.462416497874074,
+      "p75": 39.18281200094498,
+      "min": 37.146583999856375,
+      "max": 42.863417002081405
+    },
+    "rm_ms": {
+      "n": 7,
+      "median": 466.80870800628327,
+      "p25": 452.1755000023404,
+      "p75": 479.14735400263453,
+      "min": 431.53316600364633,
+      "max": 543.6640830012038
+    },
+    "purge_ms": {
+      "n": 7,
+      "median": 21.958958001050632,
+      "p25": 21.711437500925967,
+      "p75": 22.17747949907789,
+      "min": 21.097292003105395,
+      "max": 26.18675000121584
+    },
+    "worktree_du_bytes": {
+      "n": 7,
+      "median": 102420480.0,
+      "p25": 102420480.0,
+      "p75": 102420480.0,
+      "min": 102420480.0,
+      "max": 102420480.0
+    },
+    "disk_delta_bytes": {
+      "n": 7,
+      "median": 475136.0,
+      "p25": 471040.0,
+      "p75": 475136.0,
+      "min": 471040.0,
+      "max": 487424.0
+    },
+    "refill_wait_after_ms": {
+      "n": 7,
+      "median": 284.12295800080756,
+      "p25": 275.0550835044123,
+      "p75": 288.35829150193604,
+      "min": 262.59116600704147,
+      "max": 301.0402090003481
+    }
+  },
+  "init_ms": 18452.244082996913,
+  "cleanup_ms": 307.5472499986063,
+  "cleanup_returncode": 0
+}

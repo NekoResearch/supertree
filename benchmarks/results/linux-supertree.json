@@ -1,0 +1,223 @@
+{
+  "label": "Linux VM (Lima Ubuntu 24.04)",
+  "tool": "supertree",
+  "binary": "/home/swaingotnochill.guest/bench/bin/supertree",
+  "binary_sha256": "004a979e419521592f85cbf849f8e7b39af3618cd35c2b2ddcececed217bd9d1",
+  "version": "supertree 0.14.0",
+  "machine": {
+    "platform": "Linux-6.8.0-151-generic-aarch64-with-glibc2.39",
+    "system": "Linux",
+    "release": "6.8.0-151-generic",
+    "machine": "aarch64",
+    "python": "3.12.3",
+    "cpu_count": 4,
+    "os": "Ubuntu 24.04.5 LTS",
+    "memory_bytes": 4093870080,
+    "kernel": "6.8.0-151-generic",
+    "work_fs": "ext4",
+    "work_dir": "/home/swaingotnochill.guest/bench/runs/linux-supertree"
+  },
+  "fixture": {
+    "tracked_files": 5000,
+    "ignored_files": 20000,
+    "warm_command": "cp -R node_modules-template node_modules",
+    "watched": [
+      "package-lock.json"
+    ],
+    "local_files": [
+      ".env"
+    ]
+  },
+  "method": {
+    "warmup": 1,
+    "timed_runs": 7,
+    "refill_waited_untimed": true,
+    "init_ms": 1062.908551000021,
+    "init_refill_wait_ms": 1.2725110000246787
+  },
+  "warmup_runs": [
+    {
+      "iteration": 1,
+      "warmup": true,
+      "branch": "bench-0",
+      "clone_name": "bench-0",
+      "new_ms": 34.98903299998801,
+      "refill_wait_before_ms": 0.010501000019758067,
+      "refill_wait_after_ms": 51.20057999999972,
+      "status_ms": 12.222589999964839,
+      "rm_ms": 43.006866000041555,
+      "purge_ms": 32.489970999961315,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6668288,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-0/app"
+    }
+  ],
+  "runs": [
+    {
+      "iteration": 2,
+      "warmup": false,
+      "branch": "bench-1",
+      "clone_name": "bench-1",
+      "new_ms": 32.97457599995823,
+      "refill_wait_before_ms": 0.08371199999146484,
+      "refill_wait_after_ms": 30.885069000021304,
+      "status_ms": 7.876950000024863,
+      "rm_ms": 42.75126299995691,
+      "purge_ms": 31.793768999989425,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6758400,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-1/app"
+    },
+    {
+      "iteration": 3,
+      "warmup": false,
+      "branch": "bench-2",
+      "clone_name": "bench-2",
+      "new_ms": 32.58859400000347,
+      "refill_wait_before_ms": 0.02566699998851618,
+      "refill_wait_after_ms": 30.769394000003558,
+      "status_ms": 7.690109000009215,
+      "rm_ms": 42.617174999975305,
+      "purge_ms": 31.780394000008982,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6791168,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-2/app"
+    },
+    {
+      "iteration": 4,
+      "warmup": false,
+      "branch": "bench-3",
+      "clone_name": "bench-3",
+      "new_ms": 33.03361299998642,
+      "refill_wait_before_ms": 0.025959000026887225,
+      "refill_wait_after_ms": 30.862773000023935,
+      "status_ms": 6.63789899999756,
+      "rm_ms": 43.2376999999633,
+      "purge_ms": 32.224621000011666,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6856704,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-3/app"
+    },
+    {
+      "iteration": 5,
+      "warmup": false,
+      "branch": "bench-4",
+      "clone_name": "bench-4",
+      "new_ms": 33.393503000013425,
+      "refill_wait_before_ms": 0.03216800001837328,
+      "refill_wait_after_ms": 30.895649000001413,
+      "status_ms": 6.8333230000234835,
+      "rm_ms": 43.14169599996376,
+      "purge_ms": 32.15311799999654,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6955008,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-4/app"
+    },
+    {
+      "iteration": 6,
+      "warmup": false,
+      "branch": "bench-5",
+      "clone_name": "bench-5",
+      "new_ms": 32.91248200002883,
+      "refill_wait_before_ms": 0.032250999993266305,
+      "refill_wait_after_ms": 30.95902699999442,
+      "status_ms": 7.302800999980263,
+      "rm_ms": 42.61787499996217,
+      "purge_ms": 31.676174999972773,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6922240,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-5/app"
+    },
+    {
+      "iteration": 7,
+      "warmup": false,
+      "branch": "bench-6",
+      "clone_name": "bench-6",
+      "new_ms": 33.05310700000064,
+      "refill_wait_before_ms": 0.042668999981287925,
+      "refill_wait_after_ms": 31.008939999992435,
+      "status_ms": 7.779652000010628,
+      "rm_ms": 43.18752199998244,
+      "purge_ms": 42.703128000027846,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 6987776,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-6/app"
+    },
+    {
+      "iteration": 8,
+      "warmup": false,
+      "branch": "bench-7",
+      "clone_name": "bench-7",
+      "new_ms": 33.53812700004255,
+      "refill_wait_before_ms": 0.03958399997827655,
+      "refill_wait_after_ms": 30.567130000008547,
+      "status_ms": 9.006494999994175,
+      "rm_ms": 44.02534899998045,
+      "purge_ms": 42.508161000000655,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 7118848,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-supertree/app.supertree/bench-7/app"
+    }
+  ],
+  "summary": {
+    "new_ms": {
+      "n": 7,
+      "median": 33.03361299998642,
+      "p25": 32.94352899999353,
+      "p75": 33.22330500000703,
+      "min": 32.58859400000347,
+      "max": 33.53812700004255
+    },
+    "status_ms": {
+      "n": 7,
+      "median": 7.690109000009215,
+      "p25": 7.0680620000018735,
+      "p75": 7.8283010000177455,
+      "min": 6.63789899999756,
+      "max": 9.006494999994175
+    },
+    "rm_ms": {
+      "n": 7,
+      "median": 43.14169599996376,
+      "p25": 42.68456899995954,
+      "p75": 43.21261099997287,
+      "min": 42.617174999975305,
+      "max": 44.02534899998045
+    },
+    "purge_ms": {
+      "n": 7,
+      "median": 32.15311799999654,
+      "p25": 31.787081499999204,
+      "p75": 37.36639100000616,
+      "min": 31.676174999972773,
+      "max": 42.703128000027846
+    },
+    "worktree_du_bytes": {
+      "n": 7,
+      "median": 102420480.0,
+      "p25": 102420480.0,
+      "p75": 102420480.0,
+      "min": 102420480.0,
+      "max": 102420480.0
+    },
+    "disk_delta_bytes": {
+      "n": 7,
+      "median": 6922240.0,
+      "p25": 6823936.0,
+      "p75": 6971392.0,
+      "min": 6758400.0,
+      "max": 7118848.0
+    },
+    "refill_wait_after_ms": {
+      "n": 7,
+      "median": 30.885069000021304,
+      "p25": 30.816083500013747,
+      "p75": 30.927337999997917,
+      "min": 30.567130000008547,
+      "max": 31.008939999992435
+    }
+  },
+  "init_ms": 1062.908551000021,
+  "cleanup_ms": 132.82261899996683,
+  "cleanup_returncode": 0
+}

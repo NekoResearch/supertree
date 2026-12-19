@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.13)
+## Layered architecture (0.14)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -123,6 +123,37 @@ Flow:
 Subvolume create, snapshot, rename, and delete work unprivileged when the filesystem is
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
+
+## Added in 0.14
+
+- OpenCode hook target. `hooks` now accepts `--target claude|opencode` and scopes
+  project/user. For OpenCode it renders a self-contained v2 plugin importing
+  `Plugin` from `@opencode/plugin` and `execFile` from `node:child_process`: the
+  `session.hook("context")` callback runs the quoted supertree binary `hook context`
+  (2-second timeout, 8192-byte buffer, empty/error output ignored) and pushes non-empty
+  bounded text into `event.system` as a text part. Project path is
+  `.opencode/plugins/supertree.js`; user path honors `OPENCODE_CONFIG_DIR`, then
+  `XDG_CONFIG_HOME/opencode`, then `~/.config/opencode`, under `plugins/supertree.js`.
+- Install/status/uninstall share the same safe lifecycle as Claude: exact-content
+  ownership, idempotent install, refusal to overwrite or remove modified files, atomic
+  writes, mode 0644 for plugin, 0755 for shell script, script rollback on settings write
+  failure. Limits: plugin 8192 bytes, path 4096 bytes, UTF-8/newline-free binary path.
+- Tests: core property test covers deterministic OpenCode plugin rendering, escaping
+  and invalid path/length errors; CLI e2e covers project/user OpenCode install, status,
+  idempotent install, modified-plugin uninstall refusal, and uninstall cleanup on macOS
+  and Linux.
+- Unprivileged Linux btrfs teardown fix: `deinit` now uses `unmount_image`, which tries
+  `umount` and falls back to `sudo -n umount` when the volume was mounted with `sudo -n`,
+  instead of failing and leaving a deleted-but-mounted image behind. E2E test helpers also
+  try `sudo -n umount` on Linux so the full suite passes as a normal user with
+  passwordless sudo, not only as root in Docker.
+- Benchmarks (`benchmarks/compare.py`, `benchmarks/README.md`, `benchmarks/results/*.json`):
+  shared CLI harness on a 5,000-tracked / 20,000-ignored fixture with warm step, `.env`
+  copy, clone readiness validation, 7 timed cycles after 1 warm-up, untimed refill/spare
+  waits, visible `rm` vs untimed `trash empty`, free-space delta, machine metadata and
+  binary hashes. Compared supertree 0.14.0 with Clove v0.1.61 on macOS 15.4.1 Apple M3
+  APFS and a Lima Ubuntu 24.04 aarch64 VM (4 vCPU, 4 GiB, local ext4 with btrfs loop
+  images).
 
 ## Added in 0.13
 
@@ -461,7 +492,7 @@ not benchmarked yet, only verified functionally.
 | Warm steps | 64 max, each at most 4096 bytes, no newlines |
 | Copy paths | 64 max, relative normal segments only, each at most 4096 bytes, depth 64 components; directory/glob expansion 4096 copied entries per run, 1024 matches per pattern, 65,536 expansion entries/states |
 | TUI | 256 clones max, 12 rows per page, 80 columns per line, 512 input bytes, 10,000 action steps |
-| Agent hooks | Context 2048 bytes, 32 clone lines, 180 chars/line; hook paths 4096 bytes, script/settings 8192 bytes each |
+| Agent hooks | Context 2048 bytes, 32 clone lines, 180 chars/line; hook paths 4096 bytes, script/settings/OpenCode plugin 8192 bytes each; OpenCode subprocess timeout 2000 ms |
 | Checkpoints | 64 max per clone, label 256 bytes max |
 | Maintenance interval | 5 to 10080 minutes, default 60 |
 | Service identifiers | 16 hex-char repo key; one maintain lock per repo |
@@ -507,4 +538,4 @@ not benchmarked yet, only verified functionally.
 
 - Directory-level CoW snapshots on unprivileged Linux (no mounted btrfs image).
 - Live validation of macOS 26 ASIF creation/attach on a macOS 26+ host.
-- Desktop app and hook installers for agents/editors beyond Claude Code.
+- Desktop app and hook installers for additional agents/editors beyond Claude Code and OpenCode.

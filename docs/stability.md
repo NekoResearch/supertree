@@ -1,4 +1,4 @@
-# Stability status (0.13.0)
+# Stability status (0.14.0)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -48,11 +48,22 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   confirmed removal, dirty-removal refusal, and cleanup on macOS and Linux.
 - Agent hook setup: `supertree hook context` bounded deterministic context (2048 bytes,
   32 clones, 180 chars/line) silent outside repos/pre-init; `supertree hooks
-  install/status/uninstall --target claude --scope project|user` writes/quotes a managed
-  shell hook and Claude SessionStart JSON, is idempotent, refuses overwriting differing
-  existing files, refuses removing modified files, and rolls back script creation on
-  settings write failure. Property tests cover bounds/escaping/error cases; CLI e2e covers
-  project/user install, script execution, refusal paths, and cleanup on macOS and Linux.
+  install/status/uninstall --target claude|opencode --scope project|user` writes/quotes a
+  managed shell hook + Claude SessionStart JSON or a self-contained OpenCode v2
+  session-context plugin (2s timeout/8192-byte buffer), is idempotent, refuses
+  overwriting differing existing files, refuses removing modified files, and rolls back
+  script creation on settings write failure. Property tests cover bounds/escaping/error
+  cases; CLI e2e covers project/user install, script execution, refusal paths, OpenCode
+  plugin lifecycle, and cleanup on macOS and Linux.
+- Linux unprivileged btrfs teardown: `deinit` falls back to `sudo -n umount` when `umount`
+  needs root, and the e2e suite passes as a normal user with passwordless sudo in the Lima
+  VM (4 unit tests, 11 e2e tests, 28 property tests), not only as root in Docker.
+- Reproducible comparison benchmark (`benchmarks/compare.py`, `benchmarks/README.md`,
+  raw JSON in `benchmarks/results/`): 5,000 tracked + 20,000 ignored files, warm step,
+  `.env`, clean `git status` validation, 7 timed cycles after warm-up, separate visible
+  `rm` and untimed cleanup, disk delta, machine/binary metadata. Results cover Apple M3
+  macOS 15.4.1 APFS and Lima Ubuntu 24.04 aarch64 4 vCPU/4 GiB btrfs loop images against
+  Clove v0.1.61 official release.
 - Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
   the configured base commit moves; `service install/status/uninstall` manages per-repo
   LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
@@ -64,8 +75,9 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 
 - Steps without `--watch` rerun in full on `refresh`. The Linux directory fallback uses
   per-file reflinks on btrfs/XFS but still walks files per entry and copies bytes on ext4.
-- No desktop app. Hook setup supports Claude Code `SessionStart` hooks; other agents/editors
-  can call `supertree hook context` from their own hook config or use the bundled skill.
+- No desktop app. Hook setup supports Claude Code `SessionStart` hooks and an OpenCode v2
+  session-context plugin; other agents/editors can call `supertree hook context` from their
+  own hook config or use the bundled skill.
   Existing differing Claude settings are not merged automatically (install refuses).
   The TUI is terminal/line based and covers clone status, mount, refresh, and confirmed
   removal only.
@@ -86,7 +98,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.13.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, 0.14.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
 the known gaps above. Treat Windows, directory-level unprivileged Linux CoW snapshots,
 additional agent/editor hook targets, and a desktop app as future work.

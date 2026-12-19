@@ -65,9 +65,9 @@ supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree tui
 supertree hook context
-supertree hooks install [--target claude] [--scope project|user]
-supertree hooks status [--target claude] [--scope project|user]
-supertree hooks uninstall [--target claude] [--scope project|user]
+supertree hooks install [--target claude|opencode] [--scope project|user]
+supertree hooks status [--target claude|opencode] [--scope project|user]
+supertree hooks uninstall [--target claude|opencode] [--scope project|user]
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -156,13 +156,17 @@ supertree deinit
 - `hook context` prints a compact, bounded repository/clone/rules summary when run inside
   an initialized supertree repo or clone, and exits silently with no output outside or
   before init. It is intended for agent or editor session-start hooks.
-- `hooks install|status|uninstall [--target claude] [--scope project|user]` manages a
-  Claude Code `SessionStart` hook that runs `supertree hook context`. Project scope writes
-  `.claude/hooks/supertree-context.sh` and `.claude/settings.local.json`; user scope writes
-  `~/.claude/hooks/supertree-context.sh` and `~/.claude/settings.json`. Install refuses to
-  overwrite existing differing scripts/settings, reports `already installed` idempotently,
-  and uninstall refuses to remove modified files. The context output is bounded to 2048
-  bytes, 32 clone entries, and 180 characters per line.
+- `hooks install|status|uninstall [--target claude|opencode] [--scope project|user]`
+  manages agent hooks that run `supertree hook context`. For `claude`, project scope
+  writes `.claude/hooks/supertree-context.sh` + `.claude/settings.local.json` and user
+  scope writes `~/.claude/hooks/supertree-context.sh` + `~/.claude/settings.json`; install
+  refuses differing existing files. For `opencode`, it writes a bounded OpenCode v2
+  plugin (session `context` hook with a 2s execFile timeout and 8192-byte buffer) to
+  `.opencode/plugins/supertree.js` (project) or `$OPENCODE_CONFIG_DIR` /
+  `$XDG_CONFIG_HOME/opencode` / `~/.config/opencode` `plugins/supertree.js` (user).
+  Install is idempotent and refuses differing files; status reports
+  installed/partial/modified/not installed; uninstall refuses modified files. The context
+  output is bounded to 2048 bytes, 32 clone entries, and 180 characters per line.
 - `maintain [--refresh]` runs `gc` under a nonblocking maintenance lock (skipping if another
   maintenance run is active), then with `--refresh` checks whether the configured base
   moved and runs `refresh` only when it did.
@@ -258,7 +262,11 @@ installs a managed `SessionStart` hook script that runs `supertree hook context`
 each new/resumed/cleared/compacted/forked session bounded clone and safety context. It
 never merges into an existing differing settings file; remove or reconcile the file first,
 then re-run install. `hooks status` and `hooks uninstall` inspect/remove only unmodified
-managed files. OpenCode currently uses the skill without a hook installer.
+managed files. For OpenCode, `supertree hooks install --target opencode [--scope
+project|user]` installs a v2 plugin in `.opencode/plugins/supertree.js` or the OpenCode
+config directory that runs `supertree hook context` inside a session `context` hook,
+with a 2s subprocess timeout and 8192-byte buffer; it is self-contained and touches no
+existing OpenCode config file.
 
 ## Incremental refresh and fallback
 
@@ -286,6 +294,14 @@ example on ext4), it transparently falls back to a regular byte copy. Tests inje
 failure to cover fallback, and Linux verification runs the probe with
 `SUPERTREE_REQUIRE_REFLINK=1` on a mounted btrfs filesystem.
 
+## Benchmarks
+
+See [benchmarks/README.md](benchmarks/README.md) for the reproducible CLI benchmark
+harness and raw JSON results comparing supertree 0.14.0 with Clove v0.1.61 on an Apple M3
+macOS 15.4.1 host and a Lima Ubuntu 24.04 VM (4 vCPU, 4 GiB, btrfs loop images), using a
+5,000-tracked / 20,000-ignored-file fixture with warm steps, `.env` copy, clean-worktree
+validation, 7 timed cycles, and separate visible `rm` and untimed cleanup timings.
+
 ## Stability
 
 See [docs/stability.md](docs/stability.md) for the stability checklist and known gaps.
@@ -302,7 +318,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.13
+## Limitations in 0.14
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -326,10 +342,10 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
 - No submodule/LFS special handling beyond what `git worktree add` and warm commands do.
 - Checkpoints require the clone to be mounted and are capped at 64 per clone; rewind
   refuses if the clone switched to a different branch since the checkpoint.
-- No desktop app. Agent hook setup supports Claude Code `SessionStart` hooks; other editors
-  and OpenCode use the bundled skill or the `supertree hook context` command manually. The
-  TUI is line/terminal based and bounded to 256 clones, 12 rows per page, 80 columns, 512
-  input bytes, and 10,000 actions.
+- No desktop app. Agent hook setup supports Claude Code `SessionStart` hooks and an
+  OpenCode v2 session-context plugin; other editors can call `supertree hook context` from
+  their own hook config or use the bundled skill. The TUI is line/terminal based and
+  bounded to 256 clones, 12 rows per page, 80 columns, 512 input bytes, and 10,000 actions.
 - `gc` cleans stale interrupted creates, including recorded orphan branches only when
   unchanged and not checked out. Pre-0.9 leftover branches without a creating marker are
   left untouched because they cannot be distinguished safely from user branches.

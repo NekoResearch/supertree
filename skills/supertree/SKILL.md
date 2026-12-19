@@ -62,9 +62,9 @@ supertree fork <source> <branch> [--name <name>]
 supertree ls
 supertree tui
 supertree hook context
-supertree hooks install [--target claude] [--scope project|user]
-supertree hooks status [--target claude] [--scope project|user]
-supertree hooks uninstall [--target claude] [--scope project|user]
+supertree hooks install [--target claude|opencode] [--scope project|user]
+supertree hooks status [--target claude|opencode] [--scope project|user]
+supertree hooks uninstall [--target claude|opencode] [--scope project|user]
 supertree du
 supertree rm <name> [--force] [--delete-branch]
 supertree trash [empty]
@@ -235,8 +235,8 @@ supertree deinit
 - Checkpoints require the clone to be mounted, cap at 64 per clone, and rewind only works
   on the same branch.
 - The TUI covers clone status, mount, refresh, and confirmed clean removal only (bounded
-  to 256 clones, 80 columns, 512 input bytes). Hook setup is Claude Code only; other
-  agents/editors can call `supertree hook context` or use this skill. No desktop app.
+  to 256 clones, 80 columns, 512 input bytes). Hook setup covers Claude Code and OpenCode;
+  other agents/editors can call `supertree hook context` or use this skill. No desktop app.
 - A crash during `new`/`fork` leaves partial state that `supertree gc` cleans, including
   unchanged un-checked-out orphan branches recorded by 0.9+ creates; older unmarked
   orphan branches require manual cleanup.

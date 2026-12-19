@@ -1,0 +1,223 @@
+{
+  "label": "Linux VM (Lima Ubuntu 24.04)",
+  "tool": "clove",
+  "binary": "/home/swaingotnochill.guest/bench/bin/clove",
+  "binary_sha256": "4d47adab8a2a4b2b9fc8c1d8defefcd931b39d5454db8a191b8c0bce660565db",
+  "version": "clove 0.1.61",
+  "machine": {
+    "platform": "Linux-6.8.0-151-generic-aarch64-with-glibc2.39",
+    "system": "Linux",
+    "release": "6.8.0-151-generic",
+    "machine": "aarch64",
+    "python": "3.12.3",
+    "cpu_count": 4,
+    "os": "Ubuntu 24.04.5 LTS",
+    "memory_bytes": 4093870080,
+    "kernel": "6.8.0-151-generic",
+    "work_fs": "ext4",
+    "work_dir": "/home/swaingotnochill.guest/bench/runs/linux-clove"
+  },
+  "fixture": {
+    "tracked_files": 5000,
+    "ignored_files": 20000,
+    "warm_command": "cp -R node_modules-template node_modules",
+    "watched": [
+      "package-lock.json"
+    ],
+    "local_files": [
+      ".env"
+    ]
+  },
+  "method": {
+    "warmup": 1,
+    "timed_runs": 7,
+    "refill_waited_untimed": true,
+    "init_ms": 1010.1609510000458,
+    "init_refill_wait_ms": 0.0
+  },
+  "warmup_runs": [
+    {
+      "iteration": 1,
+      "warmup": true,
+      "branch": "bench-0",
+      "clone_name": "bench-0",
+      "new_ms": 30.813747000024705,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 10.076448999996046,
+      "rm_ms": 18.410661000018536,
+      "purge_ms": 22.39924000002702,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4530176,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-0/app"
+    }
+  ],
+  "runs": [
+    {
+      "iteration": 2,
+      "warmup": false,
+      "branch": "bench-1",
+      "clone_name": "bench-1",
+      "new_ms": 21.95651300002055,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 7.674893999990218,
+      "rm_ms": 16.93710199998577,
+      "purge_ms": 22.00255500002868,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4546560,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-1/app"
+    },
+    {
+      "iteration": 3,
+      "warmup": false,
+      "branch": "bench-2",
+      "clone_name": "bench-2",
+      "new_ms": 21.059932000014214,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 7.065160000024662,
+      "rm_ms": 15.954892000024756,
+      "purge_ms": 17.932055000017044,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4579328,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-2/app"
+    },
+    {
+      "iteration": 4,
+      "warmup": false,
+      "branch": "bench-3",
+      "clone_name": "bench-3",
+      "new_ms": 20.668456999999307,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 6.311836999998377,
+      "rm_ms": 16.929848000017955,
+      "purge_ms": 18.809007000015754,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4579328,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-3/app"
+    },
+    {
+      "iteration": 5,
+      "warmup": false,
+      "branch": "bench-4",
+      "clone_name": "bench-4",
+      "new_ms": 21.193144999983815,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 6.93382100001827,
+      "rm_ms": 17.568166000046403,
+      "purge_ms": 21.631995999996434,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4710400,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-4/app"
+    },
+    {
+      "iteration": 6,
+      "warmup": false,
+      "branch": "bench-5",
+      "clone_name": "bench-5",
+      "new_ms": 21.776335000026847,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 6.386007999992671,
+      "rm_ms": 16.434161999995922,
+      "purge_ms": 19.216649000043162,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4743168,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-5/app"
+    },
+    {
+      "iteration": 7,
+      "warmup": false,
+      "branch": "bench-6",
+      "clone_name": "bench-6",
+      "new_ms": 20.898049999971136,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 7.061410000005708,
+      "rm_ms": 17.122439999980088,
+      "purge_ms": 18.629876000034074,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4775936,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-6/app"
+    },
+    {
+      "iteration": 8,
+      "warmup": false,
+      "branch": "bench-7",
+      "clone_name": "bench-7",
+      "new_ms": 20.934260000046834,
+      "refill_wait_before_ms": 0.0,
+      "refill_wait_after_ms": 0.0,
+      "status_ms": 6.55334799995444,
+      "rm_ms": 16.617377000045508,
+      "purge_ms": 19.39073900001631,
+      "worktree_du_bytes": 102420480,
+      "disk_delta_bytes": 4808704,
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-7/app"
+    }
+  ],
+  "summary": {
+    "new_ms": {
+      "n": 7,
+      "median": 21.059932000014214,
+      "p25": 20.916155000008985,
+      "p75": 21.48474000000533,
+      "min": 20.668456999999307,
+      "max": 21.95651300002055
+    },
+    "status_ms": {
+      "n": 7,
+      "median": 6.93382100001827,
+      "p25": 6.469677999973555,
+      "p75": 7.063285000015185,
+      "min": 6.311836999998377,
+      "max": 7.674893999990218
+    },
+    "rm_ms": {
+      "n": 7,
+      "median": 16.929848000017955,
+      "p25": 16.525769500020715,
+      "p75": 17.02977099998293,
+      "min": 15.954892000024756,
+      "max": 17.568166000046403
+    },
+    "purge_ms": {
+      "n": 7,
+      "median": 19.216649000043162,
+      "p25": 18.719441500024914,
+      "p75": 20.511367500006372,
+      "min": 17.932055000017044,
+      "max": 22.00255500002868
+    },
+    "worktree_du_bytes": {
+      "n": 7,
+      "median": 102420480.0,
+      "p25": 102420480.0,
+      "p75": 102420480.0,
+      "min": 102420480.0,
+      "max": 102420480.0
+    },
+    "disk_delta_bytes": {
+      "n": 7,
+      "median": 4710400.0,
+      "p25": 4579328.0,
+      "p75": 4759552.0,
+      "min": 4546560.0,
+      "max": 4808704.0
+    },
+    "refill_wait_after_ms": {
+      "n": 7,
+      "median": 0.0,
+      "p25": 0.0,
+      "p75": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "init_ms": 1010.1609510000458,
+  "cleanup_ms": 96.43151000000216,
+  "cleanup_returncode": 0
+}
