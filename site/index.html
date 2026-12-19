@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111'/%3E%3Cpath d='M8 22V10m0 6h7m0-6v12m0-6h9' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='10' r='2' fill='%23fff'/%3E%3Ccircle cx='15' cy='16' r='2' fill='%23fff'/%3E%3Ccircle cx='15' cy='22' r='2' fill='%23fff'/%3E%3Ccircle cx='24' cy='16' r='2' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=JetBrains+Mono:wght@300;400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/style.css">
   <script src="assets/app.js" defer></script>
 </head>
@@ -34,7 +34,6 @@
     <main class="bento-grid" id="main">
       <article class="card span-2" id="manifesto">
         <div>
-          <span class="meta-tag">Manifesto</span>
           <h1 class="headline headline-large">INSTANT WORKTREES.</h1>
           <p class="copy wide">
             supertree keeps a warmed golden checkout inside copy-on-write storage. A new real Git worktree is ready in milliseconds, dependencies installed and history intact.
@@ -67,7 +66,6 @@
           <circle class="node" cx="52" cy="150" r="4"></circle>
         </svg>
         <div class="content-overlay">
-          <span class="meta-tag">Architecture</span>
           <span class="arrow-icon" aria-hidden="true">↗</span>
           <div>
             <h2 class="headline">THE WARM WORKFLOW</h2>
@@ -79,10 +77,9 @@
       </a>
 
       <a class="card" href="docs/index.html#benchmarks">
-        <span class="meta-tag">Linux benchmark</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
-        <h3 class="headline">New in 2.66 ms</h3>
-        <p class="copy">5,000 tracked and 20,000 ignored files, warm pool ready.</p>
+        <h3 class="headline">2.66 ms new</h3>
+        <p class="copy">Linux, 5,000 tracked and 20,000 ignored files, warm pool ready.</p>
         <div class="terminal-block">
           <span class="prompt">supertree new feature/login</span><br>
           &gt; /repo.supertree/feature/login/repo<br>
@@ -91,32 +88,29 @@
       </a>
 
       <a class="card dark" href="docs/index.html#agent-skill">
-        <span class="meta-tag">Agent skill</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Install the skill</h3>
-        <p class="copy">Teach Claude Code or OpenCode when to create, checkpoint, and clean up worktrees.</p>
+        <p class="copy">Teach Claude Code, OpenCode, or any supported agent to create, checkpoint, and clean up worktrees.</p>
         <div class="terminal-block">
-          <span class="prompt">mkdir -p ~/.claude/skills</span><br>
-          cp -R skills/supertree ~/.claude/skills/<span class="cursor" aria-hidden="true"></span>
+          <span class="prompt">npx skills add \</span><br>
+          &nbsp;&nbsp;swaingotnochill/supertree \<br>
+          &nbsp;&nbsp;--skill supertree
         </div>
       </a>
 
       <div class="card">
-        <span class="meta-tag">Measured speedup</span>
         <h3 class="headline">Warm clone speed</h3>
         <div class="stat-large">12.5×</div>
-        <p class="copy">Linux <span class="inline-code">new</span>, 0.14.0 baseline against current.</p>
+        <p class="copy">Linux <span class="inline-code">new</span> against the earlier baseline.</p>
       </div>
 
       <a class="card" href="docs/index.html#how-it-works">
-        <span class="meta-tag">Git native</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Real Git worktrees</h3>
         <p class="copy">Every clone is a locked Git worktree on its own branch. Git still owns branches, HEAD, index, and status.</p>
       </a>
 
       <a class="card span-2" href="docs/index.html#quick-start">
-        <span class="meta-tag">Two commands</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Warm once. Branch forever.</h3>
         <p class="copy wide">Describe your install command once. supertree warms a golden worktree, then serves clones from a warm pool.</p>
@@ -128,45 +122,32 @@
       </a>
 
       <a class="card" href="docs/index.html#lifecycle">
-        <span class="meta-tag">Reversible</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Trash, not delete</h3>
         <p class="copy">Removal moves the clone into retained trash. Restore brings back files, registration, branch, and uncommitted changes.</p>
       </a>
 
       <a class="card dark row-2" href="docs/index.html#checkpoints">
-        <span class="meta-tag">Snapshots</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline headline-large">CHECKPOINT + REWIND</h3>
         <p class="copy">
           Snapshot live files, ignored state, index, and branch. Rewind safely; the checkpoint stays reusable.
         </p>
-        <div style="margin-top: auto; opacity: 0.48;" aria-hidden="true">
-          <svg width="110" height="110" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1">
-            <circle cx="50" cy="50" r="40" stroke-dasharray="4 4"></circle>
-            <circle cx="50" cy="50" r="20"></circle>
-            <line x1="50" y1="10" x2="50" y2="90"></line>
-            <line x1="10" y1="50" x2="90" y2="50"></line>
-          </svg>
-        </div>
       </a>
 
       <a class="card" href="docs/index.html#refresh">
-        <span class="meta-tag">Refresh</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Incremental golden</h3>
         <p class="copy">Rebuild only changed watch steps. <span class="inline-code">--full</span> starts from fresh storage.</p>
       </a>
 
       <a class="card" href="docs/index.html#maintenance">
-        <span class="meta-tag">Maintenance</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">GC + service</h3>
         <p class="copy">Settle trash, clean stale clones, and schedule maintenance with launchd or systemd.</p>
       </a>
 
       <a class="card" href="docs/index.html#agent-hooks">
-        <span class="meta-tag">Agent hooks</span>
         <span class="arrow-icon" aria-hidden="true">↗</span>
         <h3 class="headline">Bounded context</h3>
         <p class="copy">Session-start context for Claude Code and OpenCode via <span class="inline-code">supertree hook context</span>.</p>
@@ -198,10 +179,9 @@
       <div class="footer-col">
         <h4>Start here</h4>
         <a class="footer-link" href="docs/index.html#install">Build supertree</a>
-        <a class="footer-link" href="docs/index.html#agent-skill">Copy skill for Claude</a>
-        <a class="footer-link" href="docs/index.html#agent-skill">Copy skill for OpenCode</a>
+        <a class="footer-link" href="docs/index.html#agent-skill">Install agent skill</a>
         <a class="footer-link" href="docs/index.html#troubleshooting">Troubleshooting</a>
-        <span class="footer-note">© 2026 supertree · v0.14.0<br>Layout inspired by Modern Linux TUI 2 by guppythedeadcat.</span>
+        <span class="footer-note">© 2026 supertree · v0.1 alpha<br>Design inspired by Modern Linux TUI 2 by guppythedeadcat.</span>
       </div>
     </footer>
   </div>

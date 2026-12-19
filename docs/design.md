@@ -7,7 +7,7 @@ the repository has 100k installed dependency files that Git ignores. The same to
 run on macOS and Linux with shared Git, state, pool, and trash logic, and only the
 copy-on-write storage layer differing per platform.
 
-## Layered architecture (0.14)
+## Layered architecture (v0.1 alpha)
 
 ```
 crates/supertree-core/      library, no platform storage calls
@@ -53,11 +53,10 @@ crates/supertree/           binary crate, platform selection and CLI
 implements process spawning; tests implement synchronous simulated tasks. This keeps
 non-determinism injectable and makes the core state machine testable without mounts.
 
-## What clove does
+## Prior art
 
-Studied at `pierre-borckmans/clove` commit `c088e9d5` (v0.1.22). Relevant files are
-`crates/clove-core/src/backend/{mod,image,sys_macos,btrfs}.rs`, `ops/create.rs`,
-`ops/golden.rs`, `ops/registration.rs`, `spare.rs`, and `docs/internals.md`.
+The design studied an earlier copy-on-write worktree tool's APFS image backend, btrfs
+backend, golden creation, registration, spare pool, and internals notes.
 
 macOS:
 
@@ -75,8 +74,8 @@ Linux:
 
 ## macOS backend
 
-Same CoW primitive as clove and the 0.1 implementation. One image per golden generation
-and per clone (ASIF when supported since 0.12, else sparseimage), `clonefile(2)` for O(1)
+Same CoW primitive as the initial implementation. One image per golden generation
+and per clone (ASIF when supported, else sparseimage), `clonefile(2)` for O(1)
 image copies, `hdiutil`/`diskutil image` attach, `diskutil eject` detach,
 warm pool slots pre-mounted at hidden paths under `<repo>.supertree`, deferred unmount on
 `rm`.
@@ -124,7 +123,7 @@ Subvolume create, snapshot, rename, and delete work unprivileged when the filesy
 mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root once; an
 `/etc/fstab` line with `user` makes later mounts unprivileged.
 
-## Added in 0.14
+## Recent additions: OpenCode hooks, Linux teardown, benchmarks
 
 - OpenCode hook target. `hooks` now accepts `--target claude|opencode` and scopes
   project/user. For OpenCode it renders a self-contained v2 plugin importing
@@ -151,11 +150,11 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   shared CLI harness on a 5,000-tracked / 20,000-ignored fixture with warm step, `.env`
   copy, clone readiness validation, 7 timed cycles after 1 warm-up, untimed refill/spare
   waits, visible `rm` vs untimed `trash empty`, free-space delta, machine metadata and
-  binary hashes. Compared supertree 0.14.0 with Clove v0.1.61 on macOS 15.4.1 Apple M3
+  binary hashes. Compared supertree v0.1 alpha with a reference copy-on-write tool on macOS 15.4.1 Apple M3
   APFS and a Lima Ubuntu 24.04 aarch64 VM (4 vCPU, 4 GiB, local ext4 with btrfs loop
   images).
 
-## Added in 0.13
+## Agent hook context and Claude Code setup
 
 - Agent hook context and Claude Code setup. `supertree hook context` discovers the repo
   from cwd, exits successfully and silently outside repos or before init, and otherwise
@@ -186,7 +185,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   uninstall/uninstall refusal/cleanup, user-scope install/execute/uninstall with temp
   HOME, and invalid target refusal on macOS and Linux.
 
-## Added in 0.12
+## macOS ASIF images
 
 - macOS ASIF images with capability detection and fallback. `supertree-core::macos_image`
   defines `image.asif` and `image.sparseimage`, parses `SUPERTREE_MACOS_IMAGE`
@@ -215,7 +214,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   continues to verify real sparse fallback since macOS 15.4.1 `diskutil ... --help` lacks
   ASIF.
 
-## Added in 0.11
+## Bounded TUI
 
 - Bounded TUI (`supertree tui`). `supertree-core::tui` owns a deterministic state machine:
   clone rows, selection, remove confirmation, action dispatch (`Mount`, `Refresh`,
@@ -240,7 +239,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   a detached clone, refresh, remove a clean clone after confirmation, refuse a dirty clone
   removal, and cleans up on macOS and Linux.
 
-## Added in 0.10
+## Directory and glob copy
 
 - Directory and glob `--copy`. Validation still requires relative normal components and
   now allows `*`/`?` path segments and `**`, rejects `.git` components, and bounds path
@@ -261,7 +260,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   glob validation/roundtrip; new real CLI e2e runs directory + glob patterns through init
   and two clones on macOS and Linux, verifying fresh updates and clean status.
 
-## Added in 0.9
+## Orphan branch cleanup
 
 - Orphan branch cleanup. `CreatingMeta { branch, head }` is saved atomically in
   `<clone state>/creating` after acquiring `creating.lock` and before creating the new
@@ -286,7 +285,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
 - Limits: creating marker branch at most 4096 bytes, head 40 or 64 hex chars; stale
   create detection uses the existing nonblocking creating lock with zero wait.
 
-## Added in 0.8
+## Scheduled maintenance
 
 - Scheduled maintenance. `maintenance::run` takes a nonblocking `maintain.lock` (skipping
   when another maintenance run is active), runs `gc`, and with refresh checks whether the
@@ -309,7 +308,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   lock fd (until exec closed CLOEXEC), keeping the lock alive after the parent dropped it
   and causing an immediate re-acquire to report a false overlap.
 
-## Added in 0.7
+## Linux reflink fallback
 
 - Linux directory fallback files now copy through `copy_file_cow_with`: open source and
   destination, attempt `ioctl(FICLONE)` sibling clone, and on success apply source
@@ -322,7 +321,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
 - Limits remain bounded by the 1,000,000 entry copy-tree cap and one reflink attempt per
   file; no new dependencies.
 
-## Added in 0.6
+## Checkpoints and rewind
 
 - Checkpoints and rewind. `checkpoints.rs` stores per-clone `CheckpointMeta` (id, label,
   created_at, branch, head) plus copies of the live Git admin `HEAD` and `index` under
@@ -355,7 +354,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   real CLI e2e on macOS and Linux btrfs (including dirty same-size snapshot rewind); Linux
   directory fallback e2e includes checkpoint/rewind.
 
-## Added in 0.5
+## Incremental warm steps and fallback
 
 - Incremental warm steps and derived golden generations. `WarmStep` now carries a command
   and watch paths (`--watch` after `--warm`). `GoldenMeta` stores per-step fingerprints.
@@ -376,7 +375,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
 - Added tests for incremental skip/full refresh on Sim and real CLI (macOS and Linux
   btrfs), plus a Linux-only directory fallback lifecycle e2e test.
 
-## Added in 0.4 (stability release)
+## Stability foundation
 
 - Trash retention: `Config.trash_keep_days` defaults to 7 days (0 keeps forever, max
   3650). `gc` settles and purges expired entries; explicit `trash empty` still works.
@@ -399,7 +398,7 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   pnpm, yarn, npm, bun, uv, poetry, bundle, Go, or Composer.
 - Stability checklist lives in `docs/stability.md`.
 
-## Added in 0.3
+## Trash restore, fork, and local copy
 
 - Trash retention and restore. `rm` moves storage, clone state, and the Git worktree
   admin directory into `state/trash/<id>`, records the branch, head commit, original
@@ -416,8 +415,8 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   registers a new admin. Commits, staged index, ignored files, and uncommitted changes are
   preserved; source must be mounted.
 - Local file copy. `Config.copy_paths` stores up to 64 relative copy patterns
-  (validated segments, no absolute paths, no `.`/`..`, files/symlinks/directories and globs
-  since 0.10). Golden build copies them before warm, and every new/forked clone receives
+  (validated segments, no absolute paths, no `.`/`..`, files/symlinks/directories and globs).
+  Golden build copies them before warm, and every new/forked clone receives
   fresh copies from the main checkout for new clones.
 - New options. `new --base <ref>` creates a branch at another commit; `new --existing`
   checks out an existing branch not already checked out in a worktree. If the target
@@ -442,22 +441,22 @@ semantics on both platforms.
 
 ## Benchmarks (macOS)
 
-Machine: Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS. Clove `bench_new` built from
-`c088e9d5` in release mode, 5000 tracked + 20000 ignored files, 1 warm-up and 5 timed
-iterations. supertree 0.1 measured by a Python harness on a same-count fixture, 8 pool
-cycles and 3 cold cycles, CLI wall time.
+Machine: Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS. Reference copy-on-write worktree
+tool built in release mode, 5000 tracked + 20000 ignored files, 1 warm-up and 5 timed
+iterations. supertree measured by a Python harness on a same-count fixture, 8 pool cycles
+and 3 cold cycles, CLI wall time.
 
-| Metric | clove | supertree |
+| Metric | Reference tool | supertree |
 |---|---|---|
 | `new` with warm clone | 95.8 ms (spare) | 20.0 ms median |
 | `new` cold | 361.4 ms | 189.3 ms median |
 | `rm` visible | 534.3 ms | 27.6 ms median |
 | `git status` in a fresh clone | not reported | 57.2 ms median |
 
-Clove spare breakdown: claim 0.3 ms, checkout 31.3 ms, copy 0.7 ms, setup 3.4 ms, other
-59.7 ms. Removal: unmount 357.7 ms, move to trash 23.4 ms, other 153.2 ms. Cold mount
-269.8 ms. The 0.2 refactor keeps the macOS storage flow unchanged; Linux performance is
-not benchmarked yet, only verified functionally.
+Reference tool spare breakdown: claim 0.3 ms, checkout 31.3 ms, copy 0.7 ms, setup
+3.4 ms, other 59.7 ms. Removal: unmount 357.7 ms, move to trash 23.4 ms, other 153.2 ms.
+Cold mount 269.8 ms. The backend refactor keeps the macOS storage flow unchanged; Linux
+performance is not benchmarked here, only verified functionally.
 
 ## Verification and property tests
 
@@ -506,7 +505,7 @@ not benchmarked yet, only verified functionally.
 | Sim tree copy | 10,000 directory entries max |
 | Test cleanup walk | 10,000 directories max |
 | Background tasks | one refill under `pool/lock`; one reaper per trash entry under `reap.lock`; refresh-lock guard waits at most 1000 ms |
-| Subprocess waits | no explicit timeout in 0.2; `hdiutil`, `btrfs`, `mount`, `git`, and warm commands wait for exit |
+| Subprocess waits | bounded for platform and git commands; warm commands inherit stdio |
 
 ## Fault model
 

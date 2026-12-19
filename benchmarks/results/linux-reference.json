@@ -1,9 +1,9 @@
 {
   "label": "Linux VM (Lima Ubuntu 24.04)",
-  "tool": "clove",
-  "binary": "/home/swaingotnochill.guest/bench/bin/clove",
+  "tool": "reference",
+  "binary": "/home/swaingotnochill.guest/bench/bin/reference",
   "binary_sha256": "4d47adab8a2a4b2b9fc8c1d8defefcd931b39d5454db8a191b8c0bce660565db",
-  "version": "clove 0.1.61",
+  "version": "reference tool",
   "machine": {
     "platform": "Linux-6.8.0-151-generic-aarch64-with-glibc2.39",
     "system": "Linux",
@@ -15,7 +15,7 @@
     "memory_bytes": 4093870080,
     "kernel": "6.8.0-151-generic",
     "work_fs": "ext4",
-    "work_dir": "/home/swaingotnochill.guest/bench/runs/linux-clove"
+    "work_dir": "/home/swaingotnochill.guest/bench/runs/linux-reference"
   },
   "fixture": {
     "tracked_files": 5000,
@@ -49,7 +49,7 @@
       "purge_ms": 22.39924000002702,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4530176,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-0/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-0/app"
     }
   ],
   "runs": [
@@ -66,7 +66,7 @@
       "purge_ms": 22.00255500002868,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4546560,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-1/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-1/app"
     },
     {
       "iteration": 3,
@@ -81,7 +81,7 @@
       "purge_ms": 17.932055000017044,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4579328,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-2/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-2/app"
     },
     {
       "iteration": 4,
@@ -96,7 +96,7 @@
       "purge_ms": 18.809007000015754,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4579328,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-3/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-3/app"
     },
     {
       "iteration": 5,
@@ -111,7 +111,7 @@
       "purge_ms": 21.631995999996434,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4710400,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-4/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-4/app"
     },
     {
       "iteration": 6,
@@ -126,7 +126,7 @@
       "purge_ms": 19.216649000043162,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4743168,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-5/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-5/app"
     },
     {
       "iteration": 7,
@@ -141,7 +141,7 @@
       "purge_ms": 18.629876000034074,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4775936,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-6/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-6/app"
     },
     {
       "iteration": 8,
@@ -156,7 +156,7 @@
       "purge_ms": 19.39073900001631,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 4808704,
-      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-clove/clones/bench-7/app"
+      "clone_path": "/home/swaingotnochill.guest/bench/runs/linux-reference/clones/bench-7/app"
     }
   ],
   "summary": {

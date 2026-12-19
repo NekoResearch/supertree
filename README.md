@@ -196,13 +196,13 @@ Linux: <repo>/.git/supertree/pool.btrfs is mounted once at <repo>.supertree;
 Clones are locked Git worktrees (`git worktree list` shows `locked`) so `git worktree
 remove` cannot bypass supertree's storage handling.
 
-## Measured (macOS backend, unchanged in 0.4)
+## Measured (macOS backend)
 
 Mac15,12, Apple M3, 8 GB, macOS 15.4.1, APFS, 5000 tracked files + 20000 ignored files.
-clove v0.1.22 (`c088e9d5`) `bench_new` release example, in-process timings. supertree CLI
-wall clock, same machine and file counts; fixture shape differs slightly.
+Compared with a reference copy-on-write worktree tool on the same machine and file counts;
+fixture shape differs slightly. supertree CLI wall clock.
 
-| | clove | supertree |
+| | Reference tool | supertree |
 |---|---|---|
 | `new` with warm clone | 95.8 ms | 20.0 ms median |
 | `new` cold | 361.4 ms | 189.3 ms median |
@@ -244,8 +244,25 @@ docker run --rm --privileged -v "$PWD":/work -w /work \
 
 ## Agent skill
 
-A ready-to-install Agent Skill lives in `skills/supertree/SKILL.md`. Copy it into the
-skills directory your agent reads:
+A ready-to-install Agent Skill lives in `skills/supertree/SKILL.md`. Install it with the
+`skills` CLI:
+
+```sh
+npx skills add swaingotnochill/supertree --skill supertree --global
+```
+
+It auto-detects installed agents such as Claude Code and OpenCode. Add `--agent
+claude-code` or `--agent opencode` to target one explicitly. You can also paste this
+prompt into an agent:
+
+```text
+Install the supertree agent skill for me:
+npx skills add swaingotnochill/supertree --skill supertree
+
+Confirm the skill is installed.
+```
+
+Manual copy from a checkout still works:
 
 ```sh
 # Claude Code
@@ -297,7 +314,7 @@ failure to cover fallback, and Linux verification runs the probe with
 ## Benchmarks
 
 See [benchmarks/README.md](benchmarks/README.md) for the reproducible CLI benchmark
-harness and raw JSON results comparing supertree 0.14.0 with Clove v0.1.61 on an Apple M3
+harness and raw JSON results comparing supertree v0.1 alpha with a reference copy-on-write tool on an Apple M3
 macOS 15.4.1 host and a Lima Ubuntu 24.04 VM (4 vCPU, 4 GiB, btrfs loop images), using a
 5,000-tracked / 20,000-ignored-file fixture with warm steps, `.env` copy, clean-worktree
 validation, 7 timed cycles, and separate visible `rm` and untimed cleanup timings.
@@ -318,7 +335,7 @@ and bootstraps it into `gui/<uid>` with `launchctl`. On Linux it writes
 run it exits successfully without work. The service runs as the logged-in user, so Linux
 btrfs mounts must be reachable through the configured user/fstab/sudo path.
 
-## Limitations in 0.14
+## Limitations in v0.1 alpha
 
 - Linux directory fallback uses per-file `FICLONE` reflinks on btrfs/XFS but still copies
   per inode (not an O(1) snapshot), and falls back to byte copies on ext4. For large repos
@@ -347,5 +364,5 @@ btrfs mounts must be reachable through the configured user/fstab/sudo path.
   their own hook config or use the bundled skill. The TUI is line/terminal based and
   bounded to 256 clones, 12 rows per page, 80 columns, 512 input bytes, and 10,000 actions.
 - `gc` cleans stale interrupted creates, including recorded orphan branches only when
-  unchanged and not checked out. Pre-0.9 leftover branches without a creating marker are
+  unchanged and not checked out. Older leftover branches without a creating marker are
   left untouched because they cannot be distinguished safely from user branches.

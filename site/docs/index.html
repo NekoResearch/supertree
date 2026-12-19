@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111'/%3E%3Cpath d='M8 22V10m0 6h7m0-6v12m0-6h9' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3Ccircle cx='8' cy='10' r='2' fill='%23fff'/%3E%3Ccircle cx='15' cy='16' r='2' fill='%23fff'/%3E%3Ccircle cx='15' cy='22' r='2' fill='%23fff'/%3E%3Ccircle cx='24' cy='16' r='2' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=JetBrains+Mono:wght@300;400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../assets/style.css">
   <script src="../assets/app.js" defer></script>
 </head>
@@ -33,39 +33,11 @@
     </header>
 
     <section class="docs-intro" aria-labelledby="docs-title">
-      <div>
-        <span class="meta-tag docs-kicker">Field manual / v0.14.0</span>
-        <h1 class="docs-title" id="docs-title">WARM WORKTREES, EXPLAINED.</h1>
-        <p class="docs-lede">
-          Everything you need to install supertree, warm a repository once, install the agent skill, and keep clones safe on macOS and Linux.
-        </p>
-      </div>
-      <div class="docs-stamp">
-        macOS APFS + Linux btrfs<br>
-        2.66 ms warm new / Linux<br>
-        31 DST-backed properties<br>
-        local docs build
-      </div>
+      <h1 class="docs-title" id="docs-title">WARM WORKTREES, EXPLAINED.</h1>
+      <p class="docs-lede">
+        Everything you need to install supertree, warm a repository once, install the agent skill, and keep clones safe on macOS and Linux.
+      </p>
     </section>
-
-    <div class="stats-strip" aria-label="Highlights">
-      <div class="stat-card">
-        <span class="meta-tag">Linux warm new</span>
-        <strong>2.66 ms</strong>
-      </div>
-      <div class="stat-card">
-        <span class="meta-tag">macOS warm new</span>
-        <strong>17.49 ms</strong>
-      </div>
-      <div class="stat-card">
-        <span class="meta-tag">vs 0.14.0 baseline</span>
-        <strong>12.5×</strong>
-      </div>
-      <div class="stat-card">
-        <span class="meta-tag">Third-party crates</span>
-        <strong>0</strong>
-      </div>
-    </div>
 
     <div class="docs-shell">
       <aside class="docs-sidebar" aria-label="Documentation sections">
@@ -100,30 +72,25 @@
 
       <main class="docs-main" id="docs-content">
         <section class="doc-card" id="how-it-works">
-          <span class="meta-tag">Architecture</span>
           <h2>TWO COMMANDS. ONE WARM GOLDEN.</h2>
           <p class="doc-copy">
             supertree keeps a warmed golden checkout inside copy-on-write storage. <span class="inline-code">init</span> creates that golden worktree once and runs your setup commands. <span class="inline-code">new</span> turns it into an independent real Git worktree in milliseconds, with a new branch and dependencies already installed.
           </p>
           <div class="doc-grid-2">
             <div class="mini-card">
-              <span class="meta-tag">On init</span>
-              <h3>Golden generation 1</h3>
+              <h3>Init: golden generation 1</h3>
               <p>Runs warm steps inside copy-on-write storage, snapshots the index and HEAD, and fills the warm pool.</p>
             </div>
             <div class="mini-card">
-              <span class="meta-tag">On new</span>
-              <h3>Claim or snapshot</h3>
+              <h3>New: claim or snapshot</h3>
               <p>Claims a pre-warmed pool slot in O(1), registers a locked Git worktree, and spawns a background refill.</p>
             </div>
             <div class="mini-card">
-              <span class="meta-tag">On rm</span>
-              <h3>Move to trash</h3>
+              <h3>Rm: move to trash</h3>
               <p>Removal is deferred and reversible. State, registration, and storage move into retained trash.</p>
             </div>
             <div class="mini-card">
-              <span class="meta-tag">On refresh</span>
-              <h3>Derive the next golden</h3>
+              <h3>Refresh: derive the next golden</h3>
               <p>Copies the previous golden, resets tracked files to the base, skips unchanged watched warm steps, and swaps generations.</p>
             </div>
           </div>
@@ -133,7 +100,6 @@
         </section>
 
         <section class="doc-card dark" id="install">
-          <span class="meta-tag">Getting started</span>
           <h2>BUILD + INSTALL.</h2>
           <p class="doc-copy">
             supertree is a Rust workspace with <strong>zero third-party crates</strong>. Build from a checkout, install the release binary, and confirm it is on your path.
@@ -153,16 +119,9 @@ cargo build --release
 install -m 755 target/release/supertree ~/.local/bin/supertree
 supertree version</code></pre>
           </div>
-          <div class="pill-row" aria-label="Supported platforms">
-            <span class="pill">macOS APFS</span>
-            <span class="pill">Linux btrfs</span>
-            <span class="pill">directory fallback</span>
-            <span class="pill">Claude Code + OpenCode hooks</span>
-          </div>
         </section>
 
         <section class="doc-card" id="quick-start">
-          <span class="meta-tag">Quick start</span>
           <h2>WARM ONCE. BRANCH FOREVER.</h2>
           <p class="doc-copy">
             Run inside the repository you want to work in. If <span class="inline-code">--warm</span> is omitted, supertree detects common lockfiles and package managers; pass <span class="inline-code">--no-detect</span> to disable that.
@@ -184,10 +143,9 @@ supertree ls</code></pre>
         </section>
 
         <section class="doc-card" id="benchmarks">
-          <span class="meta-tag">Measured locally</span>
           <h2>FAST ENOUGH TO FEEL INSTANT.</h2>
           <p class="doc-copy">
-            Same fixture for both tools: 5,000 tracked files plus 20,000 ignored dependency files, a warm install step, one warm-up cycle, and seven timed cycles. Clove is v0.1.61 on the same machines.
+            Same fixture for all measurements: 5,000 tracked files plus 20,000 ignored dependency files, a warm install step, one warm-up cycle, and seven timed cycles. The reference column uses a copy-on-write worktree tool on the same machines.
           </p>
           <div class="table-wrap">
             <table class="cmd-table">
@@ -196,7 +154,7 @@ supertree ls</code></pre>
                   <th>Machine</th>
                   <th>Operation</th>
                   <th>supertree</th>
-                  <th>Clove</th>
+                  <th>Reference tool</th>
                   <th>Result</th>
                 </tr>
               </thead>
@@ -247,18 +205,17 @@ supertree ls</code></pre>
             </table>
           </div>
           <div class="callout">
-            On macOS, supertree returns from visible <span class="inline-code">rm</span> before the background eject finishes; <span class="inline-code">trash empty</span> waits for that deferred cleanup. The combined row is the fair comparison. Linux supertree uses about 6.87 MB of new disk delta vs Clove's 4.71 MB on this fixture.
+            On macOS, supertree returns from visible <span class="inline-code">rm</span> before the background eject finishes; <span class="inline-code">trash empty</span> waits for that deferred cleanup, so the combined row is the fair comparison.
           </div>
         </section>
 
         <section class="doc-card" id="commands">
-          <span class="meta-tag">Reference</span>
           <h2>COMMAND MAP.</h2>
           <p class="doc-copy">
             Every command works from the main checkout or from inside a supertree clone. State resolves through Git's common directory.
           </p>
 
-          <h3 style="margin-top: 28px;">Everyday workflow</h3>
+          <h3 class="table-heading">Everyday workflow</h3>
           <div class="table-wrap">
             <table class="cmd-table">
               <thead>
@@ -277,7 +234,7 @@ supertree ls</code></pre>
             </table>
           </div>
 
-          <h3 style="margin-top: 28px;">Trash, history, and lifecycle</h3>
+          <h3 class="table-heading">Trash, history, and lifecycle</h3>
           <div class="table-wrap">
             <table class="cmd-table">
               <thead>
@@ -296,7 +253,7 @@ supertree ls</code></pre>
             </table>
           </div>
 
-          <h3 style="margin-top: 28px;">Agents and maintenance</h3>
+          <h3 class="table-heading">Agents and maintenance</h3>
           <div class="table-wrap">
             <table class="cmd-table">
               <thead>
@@ -314,62 +271,82 @@ supertree ls</code></pre>
         </section>
 
         <section class="doc-card dark" id="agent-skill">
-          <span class="meta-tag">Agent skill</span>
           <h2>INSTALL THE AGENT SKILL.</h2>
           <p class="doc-copy">
-            The bundled skill lives at <span class="inline-code">skills/supertree/SKILL.md</span>. Copy it into the skills directory your agent reads, then restart or reload the agent session. Keep <span class="inline-code">supertree</span> on <span class="inline-code">PATH</span> so the skill can run commands.
+            One command installs the bundled skill for detected agents, including Claude Code and OpenCode. Keep <span class="inline-code">supertree</span> on <span class="inline-code">PATH</span> so the skill can run commands.
           </p>
           <div class="doc-grid-2">
             <div class="mini-card">
-              <span class="meta-tag">Claude Code · user</span>
-              <h3>Install for Claude</h3>
-              <p>Available across every project on this machine.</p>
+              <h3>Install with npx</h3>
+              <p>Installs globally for detected agents. Add <span class="inline-code">--agent claude-code</span> or <span class="inline-code">--agent opencode</span> to target one.</p>
               <div class="code-block">
                 <div class="code-head">
-                  <span class="code-label">shell</span>
+                  <span class="code-label">skills cli</span>
                   <button class="copy-btn" type="button" data-copy>Copy</button>
                 </div>
-                <pre><code>mkdir -p ~/.claude/skills
-cp -R skills/supertree \
-  ~/.claude/skills/supertree</code></pre>
+                <pre><code>npx skills add \
+  swaingotnochill/supertree \
+  --skill supertree \
+  --global</code></pre>
               </div>
             </div>
             <div class="mini-card">
-              <span class="meta-tag">OpenCode · user</span>
-              <h3>Install for OpenCode</h3>
-              <p>Available across every project on this machine.</p>
+              <h3>Paste this prompt to your agent</h3>
+              <p>Let the agent install and verify the skill for you.</p>
               <div class="code-block">
                 <div class="code-head">
-                  <span class="code-label">shell</span>
+                  <span class="code-label">agent prompt</span>
                   <button class="copy-btn" type="button" data-copy>Copy</button>
                 </div>
-                <pre><code>mkdir -p ~/.config/opencode/skills
-cp -R skills/supertree \
-  ~/.config/opencode/skills/supertree</code></pre>
-              </div>
-            </div>
-            <div class="mini-card span-2">
-              <span class="meta-tag">Project scope</span>
-              <h3>Commit it with the repo</h3>
-              <p>Share the workflow with everyone who opens this repository.</p>
-              <div class="code-block">
-                <div class="code-head">
-                  <span class="code-label">shell</span>
-                  <button class="copy-btn" type="button" data-copy>Copy</button>
-                </div>
-                <pre><code>mkdir -p .claude/skills .opencode/skills
-cp -R skills/supertree .claude/skills/supertree
-cp -R skills/supertree .opencode/skills/supertree</code></pre>
+                <pre><code>Install the supertree agent skill for me:
+
+npx skills add \
+  swaingotnochill/supertree \
+  --skill supertree
+
+Confirm the skill is installed.</code></pre>
               </div>
             </div>
           </div>
+          <details class="manual-install">
+            <summary>Manual copy from a checkout</summary>
+            <div class="doc-grid-2">
+              <div class="mini-card">
+                <h3>Claude Code</h3>
+                <p>Copy into your Claude skills directory, or use project scope in <span class="inline-code">.claude/skills/supertree</span>.</p>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span class="code-label">shell</span>
+                    <button class="copy-btn" type="button" data-copy>Copy</button>
+                  </div>
+                  <pre><code>mkdir -p \
+  ~/.claude/skills
+cp -R skills/supertree \
+  ~/.claude/skills/supertree</code></pre>
+                </div>
+              </div>
+              <div class="mini-card">
+                <h3>OpenCode</h3>
+                <p>Copy into your OpenCode skills directory, or use project scope in <span class="inline-code">.opencode/skills/supertree</span>.</p>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span class="code-label">shell</span>
+                    <button class="copy-btn" type="button" data-copy>Copy</button>
+                  </div>
+                  <pre><code>mkdir -p \
+  ~/.config/opencode/skills
+cp -R skills/supertree \
+  ~/.config/opencode/skills/supertree</code></pre>
+                </div>
+              </div>
+            </div>
+          </details>
           <div class="callout">
-            Run these commands from a checkout of the supertree repository. After copying, confirm <span class="inline-code">supertree version</span> succeeds and reload your agent session. The skill teaches agents to use <span class="inline-code">supertree new</span>, avoid <span class="inline-code">git worktree remove</span>, checkpoint risky work, and clean up with <span class="inline-code">supertree rm</span>.
+            Confirm <span class="inline-code">supertree version</span> succeeds after installing, then reload your agent session. The skill teaches agents to use <span class="inline-code">supertree new</span>, avoid <span class="inline-code">git worktree remove</span>, checkpoint risky work, and clean up with <span class="inline-code">supertree rm</span>.
           </div>
         </section>
 
         <section class="doc-card" id="agent-hooks">
-          <span class="meta-tag">Session context</span>
           <h2>AGENT HOOKS.</h2>
           <p class="doc-copy">
             A skill teaches the agent how to use supertree. A hook injects bounded context into the session automatically at startup. Both are optional and work together.
@@ -393,7 +370,6 @@ supertree hooks uninstall --target opencode --scope user</code></pre>
         </section>
 
         <section class="doc-card" id="lifecycle">
-          <span class="meta-tag">Reversible cleanup</span>
           <h2>TRASH, NOT DELETE.</h2>
           <p class="doc-copy">
             Removing a clone moves its storage, worktree registration, and state into retained trash. The visible worktree disappears immediately, while restore can bring back files, branch, and uncommitted changes.
@@ -416,7 +392,6 @@ supertree trash empty</code></pre>
         </section>
 
         <section class="doc-card" id="checkpoints">
-          <span class="meta-tag">Snapshots</span>
           <h2>CHECKPOINT + REWIND.</h2>
           <p class="doc-copy">
             Checkpoints capture the live clone storage, ignored files, admin HEAD and index, branch, and head commit. Rewind restores that state and moves the branch ref back or forward to the checkpoint head. Keep the checkpoint around and rewind again later if needed.
@@ -439,7 +414,6 @@ supertree checkpoint-drop feature/login &lt;checkpoint-id&gt;</code></pre>
         </section>
 
         <section class="doc-card" id="refresh">
-          <span class="meta-tag">Golden generations</span>
           <h2>INCREMENTAL REFRESH.</h2>
           <p class="doc-copy">
             When the base branch moves, refresh derives the next golden generation from the previous storage. Tracked files reset to the configured base while ignored warm outputs are preserved. Steps with <span class="inline-code">--watch</span> paths are skipped when those inputs did not change since the previous golden commit; steps without a watch path always rerun.
@@ -461,7 +435,6 @@ supertree deinit</code></pre>
         </section>
 
         <section class="doc-card" id="maintenance">
-          <span class="meta-tag">Hands free</span>
           <h2>GC + SERVICE.</h2>
           <p class="doc-copy">
             <span class="inline-code">gc</span> retries background trash settle, purges expired trash, cleans interrupted create leftovers, removes stale pool slots, and deletes recorded orphan branches only when still unchanged, stale, and not checked out. <span class="inline-code">maintain</span> runs gc under one nonblocking lock and refreshes only when the base commit moved.
@@ -485,17 +458,14 @@ supertree service uninstall</code></pre>
         </section>
 
         <section class="doc-card" id="platforms">
-          <span class="meta-tag">Storage backends</span>
           <h2>MACOS + LINUX.</h2>
           <div class="doc-grid-2">
             <div class="mini-card">
-              <span class="meta-tag">macOS</span>
-              <h3>APFS images</h3>
+              <h3>macOS: APFS images</h3>
               <p>One image per golden generation and clone. <span class="inline-code">clonefile</span> copies images in O(1); warm pool slots are pre-mounted. macOS 26+ selects ASIF when probing finds support, otherwise sparseimages through <span class="inline-code">hdiutil</span>. Override with <span class="inline-code">SUPERTREE_MACOS_IMAGE=auto|asif|sparse</span>. Detach uses <span class="inline-code">diskutil eject</span>.</p>
             </div>
             <div class="mini-card">
-              <span class="meta-tag">Linux</span>
-              <h3>btrfs snapshots</h3>
+              <h3>Linux: btrfs snapshots</h3>
               <p>One sparse btrfs image per repo at <span class="inline-code">&lt;repo&gt;/.git/supertree/pool.btrfs</span>, mounted at <span class="inline-code">&lt;repo&gt;.supertree</span>. Golden, pool, clone, and hidden trash entries are subvolumes. Needs <span class="inline-code">btrfs-progs</span> and loop-image mount permission. Without btrfs, directory fallback copies with per-file reflinks on btrfs/XFS and byte copies elsewhere; force with <span class="inline-code">SUPERTREE_BACKEND=dir</span>.</p>
             </div>
           </div>
@@ -507,15 +477,9 @@ supertree service uninstall</code></pre>
             <pre><code>&lt;repo&gt;/.git/supertree/              state, config, metas, locks, logs, trash
 &lt;repo&gt;.supertree/&lt;name&gt;/&lt;repo&gt;   worktree</code></pre>
           </div>
-          <div class="pill-row" aria-label="Environment overrides">
-            <span class="pill">SUPERTREE_BACKEND=dir|btrfs</span>
-            <span class="pill">SUPERTREE_MACOS_IMAGE=auto|asif|sparse</span>
-            <span class="pill">SUPERTREE_COMMAND_TIMEOUT_SECS=1..3600</span>
-          </div>
         </section>
 
         <section class="doc-card" id="limits">
-          <span class="meta-tag">Bounded by design</span>
           <h2>LIMITS AND SAFETY.</h2>
           <p class="doc-copy">
             Every loop, copy, context render, subprocess, and queue has a fixed bound. Assertions stay on in release builds. These are the limits you are most likely to encounter.
@@ -542,10 +506,9 @@ supertree service uninstall</code></pre>
         </section>
 
         <section class="doc-card dark" id="stability">
-          <span class="meta-tag">Verified locally</span>
           <h2>STABILITY + DST.</h2>
           <p class="doc-copy">
-            <strong>0.14.0 is stable for personal use</strong> on macOS APFS or Linux with working btrfs loop mounts. The same workspace has been exercised against the real platform backends and a deterministic simulated backend.
+            <strong>v0.1 alpha is an early release for personal use</strong> on macOS APFS or Linux with working btrfs loop mounts. The same workspace has been exercised against the real platform backends and a deterministic simulated backend.
           </p>
           <ul class="doc-list">
             <li><strong>macOS host:</strong> 2 unit tests, 11 end-to-end CLI tests, and 31 property tests pass. The full e2e suite was also stress-run three more times cleanly.</li>
@@ -554,16 +517,9 @@ supertree service uninstall</code></pre>
             <li><strong>Deterministic swarm:</strong> seeded random workloads mix new, rm, restore, checkpoints, rewind, refresh, trash empty, gc, and pool refill with injected faults. The same seed produces the same full trace twice.</li>
             <li><strong>Known gaps:</strong> live ASIF create/attach was not run on a macOS 26 host (sparse fallback is tested); directory fallback copies bytes on ext4; warm user commands have no imposed timeout; concurrency is single-user; Windows is unsupported.</li>
           </ul>
-          <div class="pill-row" aria-label="Verified guarantees">
-            <span class="pill">clippy clean</span>
-            <span class="pill">nightly fmt check</span>
-            <span class="pill">0 third-party crates</span>
-            <span class="pill">rollback tested</span>
-          </div>
         </section>
 
         <section class="doc-card" id="troubleshooting">
-          <span class="meta-tag">When something sticks</span>
           <h2>TROUBLESHOOTING.</h2>
           <div class="table-wrap">
             <table class="cmd-table">
@@ -576,7 +532,7 @@ supertree service uninstall</code></pre>
                 <tr><td>clone is not mounted</td><td>Run <span class="inline-code">supertree mount &lt;name&gt;</span> first. Use <span class="inline-code">--force</span> only when the user explicitly accepts discarding clone state.</td></tr>
                 <tr><td>has uncommitted changes</td><td>Commit, stash, or copy the changes before removing, unless the user explicitly wants them discarded.</td></tr>
                 <tr><td>trash holds removed clones</td><td>Run <span class="inline-code">supertree trash empty</span> (or <span class="inline-code">supertree gc</span> first if an entry reports busy storage), then retry <span class="inline-code">deinit</span>.</td></tr>
-                <tr><td>missing btrfs-progs or mount permission</td><td>Install <span class="inline-code">btrfs-progs</span> and configure <span class="inline-code">sudo mount</span>, an `/etc/fstab` entry, or use <span class="inline-code">SUPERTREE_BACKEND=dir</span> for directory copies.</td></tr>
+                <tr><td>missing btrfs-progs or mount permission</td><td>Install <span class="inline-code">btrfs-progs</span> and configure <span class="inline-code">sudo mount</span>, an <span class="inline-code">/etc/fstab</span> entry, or use <span class="inline-code">SUPERTREE_BACKEND=dir</span> for directory copies.</td></tr>
                 <tr><td>clone is not mounted on fork</td><td>Run <span class="inline-code">supertree mount &lt;source&gt;</span> so the source clone is attached before forking.</td></tr>
               </tbody>
             </table>
@@ -610,10 +566,9 @@ supertree service uninstall</code></pre>
       <div class="footer-col">
         <h4>Start here</h4>
         <a class="footer-link" href="#install">Build supertree</a>
-        <a class="footer-link" href="#agent-skill">Copy skill for Claude</a>
-        <a class="footer-link" href="#agent-skill">Copy skill for OpenCode</a>
+        <a class="footer-link" href="#agent-skill">Install agent skill</a>
         <a class="footer-link" href="../index.html">Back to home</a>
-        <span class="footer-note">© 2026 supertree · v0.14.0<br>Layout inspired by Modern Linux TUI 2 by guppythedeadcat.</span>
+        <span class="footer-note">© 2026 supertree · v0.1 alpha<br>Design inspired by Modern Linux TUI 2 by guppythedeadcat.</span>
       </div>
     </footer>
   </div>

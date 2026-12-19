@@ -3,7 +3,7 @@
   "tool": "supertree",
   "binary": "/Volumes/Workspace/snroshan/bcl/supertree/target/release/supertree",
   "binary_sha256": "7c1411c6cacc9d56537957a1ae14ab5a27b141b538bca57c83498f7d5229d713",
-  "version": "supertree 0.14.0",
+  "version": "supertree 0.1.0-alpha",
   "machine": {
     "platform": "macOS-15.4.1-arm64-arm-64bit-Mach-O",
     "system": "Darwin",

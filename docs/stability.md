@@ -1,4 +1,4 @@
-# Stability status (0.14.0)
+# Stability status (v0.1 alpha)
 
 This is the stability checklist for using supertree on a personal macOS/Linux machine.
 
@@ -63,7 +63,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   `.env`, clean `git status` validation, 7 timed cycles after warm-up, separate visible
   `rm` and untimed cleanup, disk delta, machine/binary metadata. Results cover Apple M3
   macOS 15.4.1 APFS and Lima Ubuntu 24.04 aarch64 4 vCPU/4 GiB btrfs loop images against
-  Clove v0.1.61 official release.
+  a reference copy-on-write worktree tool.
 - Scheduled maintenance service: `maintain` runs locked GC plus conditional refresh when
   the configured base commit moves; `service install/status/uninstall` manages per-repo
   LaunchAgent jobs on macOS and systemd user service/timer units on Linux with validated
@@ -98,7 +98,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 ## When to call it stable
 
 For personal use on macOS APFS, or Linux on btrfs with working loop-image mount
-permissions, 0.14.0 is stable for the init/new/ls/rm/restore/trash/fork/refresh/gc/
+permissions, v0.1 alpha covers the init/new/ls/rm/restore/trash/fork/refresh/gc/
 checkpoint/rewind/maintain/service/deinit workflow when the repository is not relying on
 the known gaps above. Treat Windows, directory-level unprivileged Linux CoW snapshots,
 additional agent/editor hook targets, and a desktop app as future work.

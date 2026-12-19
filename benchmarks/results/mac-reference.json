@@ -1,9 +1,9 @@
 {
   "label": "macOS host (M3/APFS)",
-  "tool": "clove",
-  "binary": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/release/clove-v0.1.61-aarch64-apple-darwin/clove",
+  "tool": "reference",
+  "binary": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/release/reference-v0.1.61-aarch64-apple-darwin/reference",
   "binary_sha256": "7acb5ddbb6ae5c4efed97b9fe4391b14ef991afef2f4e919183c45cec180cc52",
-  "version": "clove 0.1.61",
+  "version": "reference tool",
   "machine": {
     "platform": "macOS-15.4.1-arm64-arm-64bit-Mach-O",
     "system": "Darwin",
@@ -14,7 +14,7 @@
     "cpu": "Apple M3",
     "memory_bytes": 8589934592,
     "os": "15.4.1",
-    "work_dir": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove"
+    "work_dir": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference"
   },
   "fixture": {
     "tracked_files": 5000,
@@ -48,7 +48,7 @@
       "purge_ms": 21.22316599707119,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 487424,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-0/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-0/app"
     }
   ],
   "runs": [
@@ -65,7 +65,7 @@
       "purge_ms": 21.927583002252504,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 487424,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-1/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-1/app"
     },
     {
       "iteration": 3,
@@ -80,7 +80,7 @@
       "purge_ms": 21.097292003105395,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 475136,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-2/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-2/app"
     },
     {
       "iteration": 4,
@@ -95,7 +95,7 @@
       "purge_ms": 21.958958001050632,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 475136,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-3/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-3/app"
     },
     {
       "iteration": 5,
@@ -110,7 +110,7 @@
       "purge_ms": 26.18675000121584,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 475136,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-4/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-4/app"
     },
     {
       "iteration": 6,
@@ -125,7 +125,7 @@
       "purge_ms": 22.099875001003966,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 471040,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-5/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-5/app"
     },
     {
       "iteration": 7,
@@ -140,7 +140,7 @@
       "purge_ms": 22.255083997151814,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 471040,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-6/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-6/app"
     },
     {
       "iteration": 8,
@@ -155,7 +155,7 @@
       "purge_ms": 21.49529199959943,
       "worktree_du_bytes": 102420480,
       "disk_delta_bytes": 471040,
-      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-clove/clones/bench-7/app"
+      "clone_path": "/private/var/folders/cp/hnz60ks904vfhyr2p4jp97lm0000gn/T/st-bench/runs/mac-reference/clones/bench-7/app"
     }
   ],
   "summary": {

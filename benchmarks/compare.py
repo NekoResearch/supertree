@@ -97,14 +97,8 @@ def make_fixture(work, files, ignored):
             "GIT_AUTHOR_EMAIL": "bench@localhost",
             "GIT_COMMITTER_NAME": "bench",
             "GIT_COMMITTER_EMAIL": "bench@localhost",
-            "CLOVE_HOME": str(work / "clove-state"),
-            "CLOVE_CLONE_ROOT": str(work / "clones"),
-            "CLOVE_CONFIG": str(work / "clove-user-config.toml"),
-            "CLOVE_NO_AGENT_HOOKS": "1",
-            "CLOVE_NO_AGENT_UPDATE": "1",
         }
     )
-    env.pop("CLOVE_NO_SERVICE", None)
     for key in ["SUPERTREE_BACKEND", "SUPERTREE_MACOS_IMAGE"]:
         env.pop(key, None)
     remote = work / "remote.git"
@@ -113,18 +107,6 @@ def make_fixture(work, files, ignored):
     cmd(work, ["git", "clone", "-q", str(remote), str(seed)], env)
     (seed / ".gitignore").write_text("node_modules/\n.env\n.bench-env\n")
     (seed / "package-lock.json").write_text("{}\n")
-    config = (
-        'base = "origin/main"\n'
-        'image_size = "4G"\n'
-        "[refresh]\n"
-        "auto = false\n"
-        "[[step]]\n"
-        'name = "deps"\n'
-        f"warm = {json.dumps('cp -R ' + str(template) + ' node_modules')}\n"
-        f"setup = {json.dumps('rm -rf node_modules && cp -R ' + str(template) + ' node_modules')}\n"
-        'watch = ["package-lock.json"]\n'
-    )
-    (seed / ".clove.toml").write_text(config)
     write_tree(seed / "src", files, "ts", "tracked")
     cmd(seed, ["git", "add", "-A"], env)
     cmd(seed, ["git", "commit", "-qm", "init"], env)
@@ -144,31 +126,6 @@ def wait_supertree_pool(app, timeout=120):
             raise RuntimeError(f"timed out waiting for supertree pool slot: {slot_meta}")
         time.sleep(0.01)
     return (time.perf_counter() - started) * 1000.0
-
-
-def wait_clove_spare(work, timeout=120):
-    if platform.system() != "Darwin":
-        return 0.0
-    spare_mount = work / "clones" / ".clove-spare"
-    state_root = work / "clove-state"
-    deadline = time.monotonic() + timeout
-    started = time.perf_counter()
-    while True:
-        ready = False
-        if spare_mount.is_mount():
-            for meta in state_root.glob("repos/*/spare/spare.json"):
-                try:
-                    data = json.loads(meta.read_text())
-                    if data.get("generation") == 1:
-                        ready = True
-                        break
-                except Exception:
-                    pass
-        if ready:
-            return (time.perf_counter() - started) * 1000.0
-        if time.monotonic() > deadline:
-            raise RuntimeError("timed out waiting for clove spare")
-        time.sleep(0.01)
 
 
 def free_bytes(path):
@@ -255,66 +212,45 @@ def machine_info(work):
     return info
 
 
-def tool_version(tool, binary, env, work):
-    if tool == "supertree":
-        _, p = cmd(work, [str(binary), "version"], env)
-        return p.stdout.strip()
-    _, p = cmd(work, [str(binary), "--version"], env)
-    return (p.stdout or p.stderr).strip()
+def tool_version(binary, env, work):
+    _, p = cmd(work, [str(binary), "version"], env)
+    return p.stdout.strip()
 
 
-def init_tool(tool, binary, app, template, env, work):
-    if tool == "supertree":
-        warm = "cp -R " + str(template) + " node_modules"
-        argv = [
-            str(binary), "init", "--base", "origin/main", "--size", "4G",
-            "--pool", "1", "--warm", warm, "--copy", ".env",
-        ]
-        return cmd(app, argv, env)
-    argv = [str(binary), "init", "-y"]
+def init_tool(binary, app, template, env):
+    warm = "cp -R " + str(template) + " node_modules"
+    argv = [
+        str(binary), "init", "--base", "origin/main", "--size", "4G",
+        "--pool", "1", "--warm", warm, "--copy", ".env",
+    ]
     return cmd(app, argv, env)
 
 
-def new_tool(tool, binary, app, branch, env):
-    if tool == "supertree":
-        ms, proc = cmd(app, [str(binary), "new", branch], env)
-        path = Path(proc.stdout.strip().splitlines()[-1])
-        name = branch
-        return ms, path, name
-    ms, proc = cmd(app, [str(binary), "new", branch, "--no-fetch", "--json"], env)
-    data = json.loads(proc.stdout)
-    path = Path(data["path"])
-    name = data.get("name", branch)
-    return ms, path, name
+def new_tool(binary, app, branch, env):
+    ms, proc = cmd(app, [str(binary), "new", branch], env)
+    path = Path(proc.stdout.strip().splitlines()[-1])
+    return ms, path, branch
 
 
-def rm_tool(tool, binary, app, name, env):
-    if tool == "supertree":
-        return cmd(app, [str(binary), "rm", name, "--delete-branch"], env)
-    return cmd(app, [str(binary), "rm", name], env)
+def rm_tool(binary, app, name, env):
+    return cmd(app, [str(binary), "rm", name, "--delete-branch"], env)
 
 
-def purge_tool(tool, binary, app, env):
-    if tool == "supertree":
-        return cmd(app, [str(binary), "trash", "empty"], env)
+def purge_tool(binary, app, env):
     return cmd(app, [str(binary), "trash", "empty"], env)
 
 
-def wait_ready(tool, app, work):
-    if tool == "supertree":
-        return wait_supertree_pool(app)
-    return wait_clove_spare(work)
+def wait_ready(app):
+    return wait_supertree_pool(app)
 
 
-def cleanup_tool(tool, binary, app, env):
-    if tool == "supertree":
-        return cmd(app, [str(binary), "deinit"], env, check=False)
-    return cmd(app, [str(binary), "deinit", "--all", "--force"], env, check=False)
+def cleanup_tool(binary, app, env):
+    return cmd(app, [str(binary), "deinit"], env, check=False)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tool", choices=["supertree", "clove"], required=True)
+    parser.add_argument("--tool", choices=["supertree"], default="supertree")
     parser.add_argument("--bin", required=True)
     parser.add_argument("--work", required=True)
     parser.add_argument("--files", type=int, default=DEFAULT_FILES)
@@ -335,28 +271,28 @@ def main():
         pass
     app, template, env = make_fixture(work, args.files, args.ignored)
     machine = machine_info(work)
-    version = tool_version(tool, binary, env, work)
+    version = tool_version(binary, env, work)
 
-    init_ms, init_proc = init_tool(tool, binary, app, template, env, work)
-    init_refill_wait_ms = wait_ready(tool, app, work)
+    init_ms, init_proc = init_tool(binary, app, template, env)
+    init_refill_wait_ms = wait_ready(app)
 
     warmup_runs = []
     timed_runs = []
     total = args.warmup + args.runs
     for i in range(total):
         branch = f"bench-{i}"
-        refill_before_ms = wait_ready(tool, app, work)
+        refill_before_ms = wait_ready(app)
         free_before = free_bytes(work)
-        new_ms, clone_path, name = new_tool(tool, binary, app, branch, env)
-        refill_after_ms = wait_ready(tool, app, work)
+        new_ms, clone_path, name = new_tool(binary, app, branch, env)
+        refill_after_ms = wait_ready(app)
         status_ms = validate_clone(
             clone_path, app, branch, env, template, args.ignored
         )
         wt_bytes = du_kib(clone_path, env)
         free_after = free_bytes(work)
         disk_delta = free_before - free_after
-        rm_ms, _ = rm_tool(tool, binary, app, name, env)
-        purge_ms, _ = purge_tool(tool, binary, app, env)
+        rm_ms, _ = rm_tool(binary, app, name, env)
+        purge_ms, _ = purge_tool(binary, app, env)
         assert not clone_path.exists(), f"clone path still exists after rm: {clone_path}"
         run = {
             "iteration": i + 1,
@@ -378,7 +314,7 @@ def main():
         else:
             timed_runs.append(run)
 
-    cleanup_ms, cleanup_proc = cleanup_tool(tool, binary, app, env)
+    cleanup_ms, cleanup_proc = cleanup_tool(binary, app, env)
     if not args.keep_work:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -415,7 +351,7 @@ def main():
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2) + "\n")
-    shown_version = version if version.startswith(tool) else f"{tool} {version}"
+    shown_version = version if version.startswith("supertree") else f"supertree {version}"
     print(f"{shown_version} [{args.label}]")
     print(f"  init: {init_ms:.1f} ms (refill wait {init_refill_wait_ms:.1f} ms)")
     print(f"  cleanup: {cleanup_ms:.1f} ms (rc {cleanup_proc.returncode})")

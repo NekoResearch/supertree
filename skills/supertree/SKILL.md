@@ -1,6 +1,6 @@
 ---
 name: supertree
-description: Create, use, and clean up fast copy-on-write Git worktrees with the supertree CLI on macOS and Linux. Use when the user asks for parallel worktrees, isolated branches for multiple coding agents, warm dependency clones, a clove.fast-style workflow, or mentions supertree, supertree new/init/ls/rm/refresh/mount/gc/deinit, or creating or removing a Git worktree that needs dependencies already installed.
+description: Create, use, and clean up fast copy-on-write Git worktrees with the supertree CLI on macOS and Linux. Use when the user asks for parallel worktrees, isolated branches for multiple coding agents, warm dependency clones, a fast copy-on-write worktree workflow, or mentions supertree, supertree new/init/ls/rm/refresh/mount/gc/deinit, or creating or removing a Git worktree that needs dependencies already installed.
 ---
 
 # supertree
@@ -16,7 +16,14 @@ agents need separate branches from one repo at once.
 
 ## Install the skill
 
-Copy this directory into the skills directory your agent reads:
+Install with the `skills` CLI:
+
+```sh
+npx skills add swaingotnochill/supertree --skill supertree --global
+```
+
+Add `--agent claude-code` or `--agent opencode` to target a specific agent. To copy
+manually from a checkout instead:
 
 ```sh
 mkdir -p ~/.claude/skills
@@ -238,5 +245,5 @@ supertree deinit
   to 256 clones, 80 columns, 512 input bytes). Hook setup covers Claude Code and OpenCode;
   other agents/editors can call `supertree hook context` or use this skill. No desktop app.
 - A crash during `new`/`fork` leaves partial state that `supertree gc` cleans, including
-  unchanged un-checked-out orphan branches recorded by 0.9+ creates; older unmarked
+  unchanged un-checked-out orphan branches recorded by current creates; older unmarked
   orphan branches require manual cleanup.

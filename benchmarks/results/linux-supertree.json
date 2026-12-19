@@ -3,7 +3,7 @@
   "tool": "supertree",
   "binary": "/home/swaingotnochill.guest/bench/bin/supertree",
   "binary_sha256": "004a979e419521592f85cbf849f8e7b39af3618cd35c2b2ddcececed217bd9d1",
-  "version": "supertree 0.14.0",
+  "version": "supertree 0.1.0-alpha",
   "machine": {
     "platform": "Linux-6.8.0-151-generic-aarch64-with-glibc2.39",
     "system": "Linux",
