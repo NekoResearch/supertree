@@ -257,7 +257,11 @@ prompt into an agent:
 
 ```text
 Install the supertree agent skill for me:
-npx skills add swaingotnochill/supertree --skill supertree
+
+npx skills add \
+  swaingotnochill/supertree \
+  --skill supertree \
+  --global --yes
 
 Confirm the skill is installed.
 ```

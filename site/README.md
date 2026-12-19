@@ -7,7 +7,7 @@ community design by `guppythedeadcat`.
 ## Files
 
 - `index.html` — landing page with bento workflow cards, benchmarks, and an agent skill install card.
-- `docs/index.html` — field manual with installation, quick start, benchmarks, commands, agent skill installation, agent hooks, lifecycle, checkpoints, refresh, maintenance, platforms, limits, DST stability, and troubleshooting.
+- `docs/index.html` — field manual with installation, quick start, benchmarks, commands, agent skill installation (`npx skills add swaingotnochill/supertree` and a copyable agent prompt), agent hooks, lifecycle, checkpoints, refresh, maintenance, platforms, limits, DST stability, and troubleshooting.
 - `assets/style.css` — shared monochrome design tokens, bento grid, docs layout, code blocks, and responsive rules.
 - `assets/app.js` — copy buttons and active docs-section highlighting.
 
