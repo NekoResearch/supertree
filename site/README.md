@@ -14,8 +14,8 @@ community design by `guppythedeadcat`.
 ## Preview locally
 
 ```sh
-python3 -m http.server 4173 --directory site
-# open http://localhost:4173/
+python3 -m http.server 4178 --directory site
+# open http://localhost:4178/
 ```
 
 The site has no build step and no npm dependencies. Fonts load from Google Fonts with system fallbacks.
