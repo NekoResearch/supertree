@@ -219,7 +219,7 @@ supertree ls</code></pre>
             </table>
           </div>
           <div class="callout">
-            On macOS, supertree returns from visible <span class="inline-code">rm</span> before the background eject finishes; <span class="inline-code">trash empty</span> waits for that deferred cleanup, so the combined row is the fair comparison.
+            On macOS, supertree returns from visible <span class="inline-code">rm</span> before the background detach finishes; <span class="inline-code">trash empty</span> waits for that deferred cleanup, so the combined row is the fair comparison.
           </div>
         </section>
 
@@ -477,7 +477,7 @@ supertree service uninstall</code></pre>
           <div class="doc-grid-2">
             <div class="mini-card">
               <h3>macOS: APFS images</h3>
-              <p>One image per golden generation and clone. <span class="inline-code">clonefile</span> copies images in O(1); warm pool slots are pre-mounted. macOS 26+ selects ASIF when probing finds support, otherwise sparseimages through <span class="inline-code">hdiutil</span>. Override with <span class="inline-code">SUPERTREE_MACOS_IMAGE=auto|asif|sparse</span>. Detach uses <span class="inline-code">diskutil eject</span>.</p>
+              <p>One image per golden generation and clone. <span class="inline-code">clonefile</span> copies images in O(1); warm pool slots are pre-mounted. macOS 26+ selects ASIF when probing finds support, otherwise sparseimages through <span class="inline-code">hdiutil</span>. Override with <span class="inline-code">SUPERTREE_MACOS_IMAGE=auto|asif|sparse</span>. Detach uses <span class="inline-code">hdiutil detach</span>.</p>
             </div>
             <div class="mini-card">
               <h3>Linux: btrfs snapshots</h3>
@@ -526,7 +526,7 @@ supertree service uninstall</code></pre>
             <strong>v0.1 alpha is an early release for personal use</strong> on macOS APFS or Linux with working btrfs loop mounts. The same workspace has been exercised against the real platform backends and a deterministic simulated backend.
           </p>
           <ul class="doc-list">
-            <li><strong>macOS host:</strong> 2 unit tests, 11 end-to-end CLI tests, and 31 property tests pass. The full e2e suite was also stress-run three more times cleanly.</li>
+            <li><strong>macOS host:</strong> 4 unit tests, 11 end-to-end CLI tests, and 31 property tests pass. The full e2e suite was also stress-run three more times cleanly.</li>
             <li><strong>Linux VM:</strong> 4 unit tests, 12 end-to-end CLI tests, and 31 property tests pass across three consecutive full runs.</li>
             <li><strong>Fault injection:</strong> 44 backend fault cases cover every fallible operation, including before- and after-mutation failures for partial storage. Every case verifies rollback, consumed fault, invariants, and recovery.</li>
             <li><strong>Deterministic swarm:</strong> seeded random workloads mix new, rm, restore, checkpoints, rewind, refresh, trash empty, gc, and pool refill with injected faults. The same seed produces the same full trace twice.</li>

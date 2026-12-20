@@ -201,7 +201,7 @@ supertree deinit
   macOS 26+ selects ASIF via `diskutil image` when capability probing confirms support;
   otherwise it falls back to classic sparseimages via `hdiutil`. Override with
   `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` (explicit `asif` still falls back if
-  unsupported; `sparse` forces classic). Detach uses `diskutil eject`.
+  unsupported; `sparse` forces classic). Detach uses `hdiutil detach`.
 - Linux uses one btrfs image per repo at `<repo>/.git/supertree/pool.btrfs` mounted at
   `<repo>.supertree`; golden, pool slots, clones, and hidden trash are btrfs subvolumes.
   Clones are available whenever the one repo volume is mounted. Without btrfs access,

@@ -151,9 +151,7 @@ fn clone_image_file(source: &Path, target: &Path) -> Res<()> {
     ensure!(rc == 0, "clonefile {from} -> {to}: {}", io::Error::last_os_error());
     Ok(())
 }
-fn managed_mount_root() -> PathBuf {
-    std::env::temp_dir().join("supertree-mounts")
-}
+fn managed_mount_root() -> PathBuf { std::env::temp_dir().join("supertree-mounts") }
 
 fn managed_mount_target(m: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
@@ -168,41 +166,35 @@ fn mounted_link_target(m: &Path) -> Option<PathBuf> {
         return None;
     }
     let target = fs::read_link(m).ok()?;
-    let absolute = if target.is_absolute() {
-        target
-    } else {
-        m.parent()?.join(target)
-    };
-    let root = managed_mount_root();
-    (absolute.starts_with(&root) && absolute != root).then_some(absolute)
+    let absolute = if target.is_absolute() { target } else { m.parent()?.join(target) };
+    let root = fs::canonicalize(managed_mount_root()).ok()?;
+    let resolved = fs::canonicalize(&absolute).ok()?;
+    (resolved.parent() == Some(root.as_path())).then_some(resolved)
 }
 
 fn remove_mount_path(m: &Path) -> Res<()> {
     let path = m.to_path_buf();
-    if let Some(target) = mounted_link_target(&path) {
-        remove_file_if(&path)?;
-        if target.exists() {
+    let Ok(meta) = path.symlink_metadata() else { return Ok(()) };
+    if meta.file_type().is_symlink() {
+        if let Some(target) = mounted_link_target(&path)
+            && target.exists()
+        {
             fs::remove_dir_all(&target)
                 .map_err(|e| format!("remove mount target {}: {e}", target.display()))?;
         }
-        return Ok(());
+        return remove_file_if(&path);
     }
-    if path.symlink_metadata().is_ok() {
-        remove_tree_if(&path)?;
-    }
-    Ok(())
+    if meta.is_dir() { remove_tree_if(&path) } else { remove_file_if(&path) }
 }
 
 fn attach_sparse_with_symlink_mount(img: &Path, m: &Path) -> Res<String> {
     assert!(img.is_absolute());
     assert!(m.is_absolute());
     let target = managed_mount_target(m);
-    if target.exists() {
-        fs::remove_dir_all(&target)
-            .map_err(|e| format!("clear mount target {}: {e}", target.display()))?;
+    if let Some(parent) = m.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create mount parent {}: {e}", parent.display()))?;
     }
-    fs::create_dir_all(&target)
-        .map_err(|e| format!("create mount target {}: {e}", target.display()))?;
     if let Ok(meta) = m.symlink_metadata() {
         if meta.file_type().is_symlink() {
             fs::remove_file(m).map_err(|e| format!("replace mount link {}: {e}", m.display()))?;
@@ -210,12 +202,16 @@ fn attach_sparse_with_symlink_mount(img: &Path, m: &Path) -> Res<String> {
             fs::remove_dir(m).map_err(|e| format!("replace mount point {}: {e}", m.display()))?;
         }
     }
-    if let Some(parent) = m.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create mount parent {}: {e}", parent.display()))?;
+    if target.exists() {
+        fs::remove_dir_all(&target)
+            .map_err(|e| format!("clear mount target {}: {e}", target.display()))?;
     }
-    std::os::unix::fs::symlink(&target, m)
-        .map_err(|e| format!("link mount point {}: {e}", m.display()))?;
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("create mount target {}: {e}", target.display()))?;
+    if let Err(error) = std::os::unix::fs::symlink(&target, m) {
+        let _ = fs::remove_dir_all(&target);
+        return fail(format!("link mount point {}: {error}", m.display()));
+    }
     let mut args = os_args("attach -nobrowse -noautoopen -noverify -mountpoint");
     args.extend([m.as_os_str().to_owned(), img.as_os_str().to_owned()]);
     match run("hdiutil", &args, "attach image") {
@@ -494,15 +490,39 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let link = std::env::temp_dir().join(format!("supertree-link-{}-{nanos}", std::process::id()));
+        let link =
+            std::env::temp_dir().join(format!("supertree-link-{}-{nanos}", std::process::id()));
         let target = managed_mount_target(&link);
         fs::create_dir_all(&target).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(mounted_link_target(&link).as_deref(), Some(target.as_path()));
+        let resolved = fs::canonicalize(&target).unwrap();
+        assert_eq!(mounted_link_target(&link).as_deref(), Some(resolved.as_path()));
         remove_mount_path(&link).unwrap();
         assert!(link.symlink_metadata().is_err());
         assert!(!target.exists());
         assert_eq!(mounted_link_target(Path::new("/tmp/not-a-link")), None);
+    }
+
+    #[test]
+    fn managed_mount_links_reject_paths_outside_the_root() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let root = managed_mount_root();
+        fs::create_dir_all(&root).unwrap();
+        let victim =
+            std::env::temp_dir().join(format!("supertree-victim-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&victim).unwrap();
+        let link =
+            std::env::temp_dir().join(format!("supertree-escape-{}-{nanos}", std::process::id()));
+        let escaped = root.join("..").join(victim.file_name().unwrap());
+        std::os::unix::fs::symlink(&escaped, &link).unwrap();
+        assert_eq!(mounted_link_target(&link), None);
+        remove_mount_path(&link).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        assert!(victim.is_dir());
+        fs::remove_dir_all(&victim).unwrap();
     }
 
     #[test]

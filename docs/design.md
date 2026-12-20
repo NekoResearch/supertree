@@ -76,9 +76,10 @@ Linux:
 
 Same CoW primitive as the initial implementation. One image per golden generation
 and per clone (ASIF when supported, else sparseimage), `clonefile(2)` for O(1)
-image copies, `hdiutil`/`diskutil image` attach, `diskutil eject` detach,
+image copies, `hdiutil`/`diskutil image` attach, `hdiutil detach` detach,
 warm pool slots pre-mounted at hidden paths under `<repo>.supertree`, deferred unmount on
-`rm`.
+`rm`. Sparseimage attach falls back to a managed temp-directory symlink mountpoint when
+`hdiutil` rejects the original path.
 
 Directory-tree APFS `clonefile` was measured and rejected. On 5k tracked + 20k ignored
 files it took 372-573 ms, cost 5.9-7.5 MiB of new metadata, forced a 237 ms `git status`
@@ -203,16 +204,17 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   source filename/format. Missing-image paths default to sparse for cleanup/bytes only;
   fresh creation writes an explicit target name. Checkpoint restore derives the live path
   from the saved checkpoint image name, and checkpoint deletion removes either format.
-- Detach now uses `diskutil eject <mount>` or `diskutil eject force <mount>` for both
-  formats (verified on macOS 15.4.1 sparse and consistent with ASIF-only diskutil image
-  tooling on macOS 26/27).
+- Detach uses `hdiutil detach <mount>` or `hdiutil detach -force <mount>` for both
+  formats. Sparseimage attach retries through a managed temp-directory symlink mountpoint
+  when `hdiutil` rejects the original mountpoint.
 - Tests: cross-platform core property test covers env request parsing/validation,
   case-insensitive ASIF help-token detection with false-positive fixtures, and all
   requested/support selection combinations; macOS unit tests lock the exact ASIF create,
-  attach, and eject argument vectors and exercise asif/sparse existing-image discovery,
-  format-from-filename, sibling target naming, and empty-dir sparse default. Host e2e
-  continues to verify real sparse fallback since macOS 15.4.1 `diskutil ... --help` lacks
-  ASIF.
+  attach, and detach argument vectors, exercise asif/sparse existing-image discovery,
+  format-from-filename, sibling target naming, and empty-dir sparse default, and cover
+  managed symlink mount paths and rejection of targets outside the managed temp root. Host
+  e2e continues to verify real sparse fallback since macOS 15.4.1 `diskutil ... --help`
+  lacks ASIF.
 
 ## Bounded TUI
 

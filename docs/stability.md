@@ -38,9 +38,9 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   and Linux.
 - macOS ASIF capability detection with sparseimage fallback: `diskutil image create blank
   --help` probe token check, `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` override, exact
-  create/attach/eject argument unit tests, format-preserving image paths for golden,
-  pool, clone, fork, and checkpoints, and `diskutil eject` detach verified by host sparse
-  e2e. ASIF selection/fallback is deterministic property-tested on macOS and Linux.
+  create/attach/detach argument unit tests, format-preserving image paths for golden,
+  pool, clone, fork, and checkpoints, and `hdiutil detach` verified by host sparse e2e.
+  ASIF selection/fallback is deterministic property-tested on macOS and Linux.
 - Bounded TUI (`supertree tui`): fixed 80-column/12-row paged clone view with selection
   navigation, mount, refresh, confirmed clean-only removal, error messages in the status
   line, scripted non-TTY input for tests, and TTY raw-mode stty settings restored by a
@@ -85,7 +85,7 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
   reflinks on btrfs/XFS and copies bytes on ext4, but still walks files per entry.
 - macOS 26 ASIF live creation/attach could not be run on the macOS 15.4.1 verification
   host; probe selection, command vectors, and sparse fallback are tested, and sparse
-  create/attach/eject runs in host e2e.
+  create/attach/detach runs in host e2e.
 - `du` reports allocated image blocks on macOS and apparent worktree bytes on Linux.
 - In-flight `new`/`fork` are protected by creating locks; if a process crashes, the
   next `gc` deletes the recorded branch only when it is unchanged and not checked out.
