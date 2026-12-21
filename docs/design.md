@@ -206,15 +206,16 @@ mounted with `user_subvol_rm_allowed`. Mounting the loop image itself needs root
   from the saved checkpoint image name, and checkpoint deletion removes either format.
 - Detach uses `hdiutil detach <mount>` or `hdiutil detach -force <mount>` for both
   formats. Sparseimage attach retries through a managed temp-directory symlink mountpoint
-  when `hdiutil` rejects the original mountpoint.
+  when `hdiutil` rejects the original mountpoint. Stale managed links are cleared before
+  attach, and cleanup refuses to delete mounted paths or targets.
 - Tests: cross-platform core property test covers env request parsing/validation,
   case-insensitive ASIF help-token detection with false-positive fixtures, and all
   requested/support selection combinations; macOS unit tests lock the exact ASIF create,
   attach, and detach argument vectors, exercise asif/sparse existing-image discovery,
-  format-from-filename, sibling target naming, and empty-dir sparse default, and cover
-  managed symlink mount paths and rejection of targets outside the managed temp root. Host
-  e2e continues to verify real sparse fallback since macOS 15.4.1 `diskutil ... --help`
-  lacks ASIF.
+  format-from-filename, sibling target naming, and empty-dir sparse default, cover
+  managed symlink mount paths, stale link recovery, and rejection of targets outside the
+  managed temp root. Host e2e continues to verify real sparse fallback since macOS 15.4.1
+  `diskutil ... --help` lacks ASIF.
 
 ## Bounded TUI
 

@@ -173,12 +173,21 @@ fn mounted_link_target(m: &Path) -> Option<PathBuf> {
 }
 
 fn remove_mount_path(m: &Path) -> Res<()> {
+    assert!(m.is_absolute());
+    if is_mounted(m) {
+        return fail(format!("refusing to remove mounted path: {}", m.display()));
+    }
     let path = m.to_path_buf();
     let Ok(meta) = path.symlink_metadata() else { return Ok(()) };
     if meta.file_type().is_symlink() {
         if let Some(target) = mounted_link_target(&path)
             && target.exists()
         {
+            ensure!(
+                !is_mounted(&target),
+                "refusing to remove mounted target: {}",
+                target.display()
+            );
             fs::remove_dir_all(&target)
                 .map_err(|e| format!("remove mount target {}: {e}", target.display()))?;
         }
@@ -197,7 +206,7 @@ fn attach_sparse_with_symlink_mount(img: &Path, m: &Path) -> Res<String> {
     }
     if let Ok(meta) = m.symlink_metadata() {
         if meta.file_type().is_symlink() {
-            fs::remove_file(m).map_err(|e| format!("replace mount link {}: {e}", m.display()))?;
+            remove_mount_path(m)?;
         } else {
             fs::remove_dir(m).map_err(|e| format!("replace mount point {}: {e}", m.display()))?;
         }
@@ -269,6 +278,9 @@ fn attach(img: &Path, m: &Path) -> Res<()> {
 }
 fn prepare_mountpoint(m: &Path) -> Res<()> {
     assert!(m.is_absolute());
+    if fs::symlink_metadata(m).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        remove_mount_path(m)?;
+    }
     if !m.exists() {
         return fs::create_dir_all(m)
             .map_err(|e| format!("create mount point {}: {e}", m.display()));
@@ -523,6 +535,31 @@ mod tests {
         assert!(link.symlink_metadata().is_err());
         assert!(victim.is_dir());
         fs::remove_dir_all(&victim).unwrap();
+    }
+
+    #[test]
+    fn prepare_mountpoint_clears_stale_managed_links() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let link =
+            std::env::temp_dir().join(format!("supertree-stale-{}-{nanos}", std::process::id()));
+        let target = managed_mount_target(&link);
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join(".metadata_never_index"), b"").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        prepare_mountpoint(&link).unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_dir());
+        assert!(!target.exists());
+        fs::remove_dir(&link).unwrap();
+        let dangling =
+            std::env::temp_dir().join(format!("supertree-dangling-{}-{nanos}", std::process::id()));
+        let missing = managed_mount_root().join(format!("missing-{}-{nanos}", std::process::id()));
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        prepare_mountpoint(&dangling).unwrap();
+        assert!(dangling.symlink_metadata().unwrap().file_type().is_dir());
+        fs::remove_dir(&dangling).unwrap();
     }
 
     #[test]

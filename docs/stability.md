@@ -39,7 +39,8 @@ This is the stability checklist for using supertree on a personal macOS/Linux ma
 - macOS ASIF capability detection with sparseimage fallback: `diskutil image create blank
   --help` probe token check, `SUPERTREE_MACOS_IMAGE=auto|asif|sparse` override, exact
   create/attach/detach argument unit tests, format-preserving image paths for golden,
-  pool, clone, fork, and checkpoints, and `hdiutil detach` verified by host sparse e2e.
+  pool, clone, fork, and checkpoints, managed symlink fallback with stale-link recovery
+  and mounted-path removal guards, and `hdiutil detach` verified by host sparse e2e.
   ASIF selection/fallback is deterministic property-tested on macOS and Linux.
 - Bounded TUI (`supertree tui`): fixed 80-column/12-row paged clone view with selection
   navigation, mount, refresh, confirmed clean-only removal, error messages in the status

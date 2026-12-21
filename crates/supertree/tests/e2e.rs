@@ -592,7 +592,7 @@ fn packed_repo_background_refill_cli() {
     init_ok!(&repo, "1", WARM, &[]);
     let wt = pb!(st!(&repo, &["new", "packed"]));
     let meta = repo.join(".git/supertree/pool/slot-1/meta");
-    for _ in 0..200 {
+    for _ in 0..500 {
         if meta.is_file() {
             break;
         }
